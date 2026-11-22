@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import pro.ezboss.mobile.data.ApiException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -448,6 +449,9 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var settings by remember {mutableStateOf(JSONObject().put("provider","openai").put("modelId","").put("customProviders",JSONArray()).put("customModels",JSONArray()))}
     var version by remember {mutableIntStateOf(0)}
     var ready by remember {mutableStateOf(false)}
+    var settingsLoadError by remember { mutableStateOf<String?>(null) }
+    var canUseSessionSettings by remember { mutableStateOf(false) }
+    var settingsRetry by remember { mutableIntStateOf(0) }
     var proposal by remember {mutableStateOf<JSONObject?>(null)}
     var preview by remember {mutableStateOf<List<JSONObject>>(emptyList())}
     var busy by remember {mutableStateOf(false)}
@@ -485,7 +489,9 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
         newModelName = ""
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(settingsRetry) {
+        settingsLoadError = null
+        canUseSessionSettings = false
         try {
             val record = model.operation("collection-ai-settings") as JSONObject
             version = record.getInt("version")
@@ -501,7 +507,12 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             }
             ready = true
         } catch (e: Exception) {
-            message = "Provider preferences could not be loaded. Reopen to retry."
+            if (e is ApiException && e.statusCode in listOf(401, 403)) {
+                settingsLoadError = if (e.statusCode == 401) "Sign in again to load AI settings." else "AI settings access is denied for this company."
+            } else {
+                settingsLoadError = "Could not load saved AI settings."
+                canUseSessionSettings = true
+            }
         }
     }
     Text("AI collections", style = MaterialTheme.typography.titleLarge)
@@ -509,7 +520,15 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     Text("Uses your provider account and may incur provider charges. The key stays only on this screen and is sent over HTTPS for this request. Review suggestions before saving.")
     message?.let { Text(it) }
     Text("AI Settings", style = MaterialTheme.typography.titleMedium)
-    val canEdit = ready && !busy
+    val loadError = settingsLoadError
+    if (loadError != null) {
+        Text(loadError)
+        if (canUseSessionSettings) Text("You can use a provider and model for this session while saving is unavailable.")
+        TextButton(enabled = !busy, onClick = { settingsRetry++ }) { Text("Retry loading settings") }
+    } else if (!ready) {
+        EzBossLoadingIndicator()
+    }
+    val canEdit = (ready || canUseSessionSettings) && !busy
     val providerLabel = selectedCustom?.optString("label") ?: provider.replaceFirstChar { it.uppercase() }
     TextButton(enabled = canEdit, onClick = { showProviders = !showProviders }) { Text("Provider: $providerLabel") }
     if (showProviders) {
@@ -592,7 +611,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     }
     OutlinedTextField(key, { key = it }, label = { Text("Temporary provider key") },
         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), enabled = canEdit)
-    Button(enabled = canEdit && modelName.trim().length <= 200 && providerId.length + modelName.trim().length < 300, onClick = { scope.launch {
+    Button(enabled = ready && !busy && modelName.trim().length <= 200 && providerId.length + modelName.trim().length < 300, onClick = { scope.launch {
         busy = true
         try {
             val raw = modelName.trim()
@@ -615,7 +634,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
         }
     } }) { Text("Save Settings") }
     OutlinedTextField(prompt,{prompt=it},label={Text("Describe the collection you need")},enabled=!busy)
-    Button(enabled=ready&&!busy&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
+    Button(enabled=(ready||canUseSessionSettings)&&!busy&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
         busy=true;message=null
         try{
             val result=if(provider=="custom")model.customCollection(customEndpoint,key,modelName,prompt,model.operation("native-collection-ai/inventory") as JSONObject)

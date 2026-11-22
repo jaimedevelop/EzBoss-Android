@@ -1,6 +1,12 @@
 # EzBoss Android State
 
 
+## AI settings load recovery (November 22, 2026)
+
+- `Operations.kt` keeps the AI Settings controls visible and shows a retry when saved preferences fail to load. Recoverable load failures allow session-only use. Saving stays disabled until the preferences load, and access-denied responses keep the controls disabled. No configuration or API changes.
+- Native verification was stopped at the user's request. No emulator was started.
+
+
 ## Built-in AI model catalog (November 22, 2026)
 
 - `Operations.kt` reads recommended Anthropic, OpenAI, Google, and DeepSeek model options from the existing AI settings endpoint. The model picker includes those options alongside saved entries. A saved selection remains active when the catalog changes. No Android configuration or database migration is needed.
