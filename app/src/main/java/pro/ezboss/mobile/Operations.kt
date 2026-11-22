@@ -435,9 +435,16 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var provider by remember {mutableStateOf("openai")}
     var modelName by remember {mutableStateOf("")}
     var key by remember {mutableStateOf("")}
-    var customEndpoint by remember {mutableStateOf("")}
-    var customId by remember {mutableStateOf(UUID.randomUUID().toString())}
+    var customId by remember { mutableStateOf("") }
+    var showAddProvider by remember { mutableStateOf(false) }
+    var newProviderName by remember { mutableStateOf("") }
+    var newProviderEndpoint by remember { mutableStateOf("") }
+    var showAddModel by remember { mutableStateOf(false) }
+    var newModelName by remember { mutableStateOf("") }
+    var showProviders by remember { mutableStateOf(false) }
+    var showModels by remember { mutableStateOf(false) }
     var prompt by remember {mutableStateOf("")}
+    var recommendedModels by remember { mutableStateOf(JSONObject()) }
     var settings by remember {mutableStateOf(JSONObject().put("provider","openai").put("modelId","").put("customProviders",JSONArray()).put("customModels",JSONArray()))}
     var version by remember {mutableIntStateOf(0)}
     var ready by remember {mutableStateOf(false)}
@@ -447,35 +454,168 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var message by remember {mutableStateOf<String?>(null)}
     var requestId by remember {mutableStateOf(UUID.randomUUID().toString())}
     val scope=rememberCoroutineScope()
-    LaunchedEffect(Unit){
-        try {
-            val record=model.operation("collection-ai-settings") as JSONObject
-            version=record.optInt("version");record.optJSONObject("settings")?.let { settings=it;provider=it.optString("provider").takeIf{p->p in listOf("openai","anthropic","google","deepseek","custom")} ?: "openai";customId=it.optString("activeCustomProviderId",customId); customEndpoint=it.rows("customProviders").firstOrNull{p->p.optString("id")==customId}?.optString("baseUrl") ?: ""; modelName=it.optString("modelId").removePrefix(if(provider=="custom")"custom:$customId:" else "$provider:") };ready=true
-        }catch(e:Exception){message="Provider preferences could not be loaded. Reopen to retry."}
+    val builtInProviders = listOf("openai", "anthropic", "google", "deepseek")
+    val customProviders = settings.rows("customProviders")
+    val customModels = settings.rows("customModels")
+    val providerId = if (provider == "custom") "custom:$customId" else provider
+    val selectedCustom = customProviders.firstOrNull { it.optString("id") == customId }
+    val customEndpoint = selectedCustom?.optString("baseUrl").orEmpty()
+    val savedModels = customModels.filter {
+        it.optString("provider") == provider && (provider != "custom" || it.optString("customProviderId") == customId)
     }
-    Text("AI collections",style=MaterialTheme.typography.titleLarge)
-    TextButton(onClick=done,enabled=!busy){Text("Back")}
-    Text("Uses your provider account and may incur provider charges. The key stays only on this screen and is sent over HTTPS for this request. Review suggestions before saving.")
-    message?.let {Text(it)}
-    listOf("openai","anthropic","google","deepseek","custom").chunked(2).forEach{group->Row{group.forEach{value->TextButton(enabled=!busy,onClick={provider=value;key=""}){Text(value)}}}}
-    if(provider=="custom")OutlinedTextField(customEndpoint,{customEndpoint=it},label={Text("Custom HTTPS endpoint")},enabled=!busy)
-    OutlinedTextField(modelName,{modelName=it},label={Text("Provider model name")},enabled=!busy)
-    OutlinedTextField(key,{key=it},label={Text("Temporary provider key")},visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),enabled=!busy)
-    Button(enabled=ready&&!busy,onClick={scope.launch{
-        busy=true
-        try{
-            settings.put("provider",provider).put("modelId",(if(provider=="custom")"custom:$customId" else provider)+":$modelName")
-            if(provider=="custom") {
-                val existing=settings.rows("customProviders").firstOrNull{it.optString("id")==customId}
-                val definition=JSONObject(existing?.toString() ?: "{}").put("id",customId).put("baseUrl",customEndpoint)
-                if(!definition.has("label"))definition.put("label","Custom provider")
-                val providers=settings.rows("customProviders").filter{it.optString("id")!=customId}
-                settings.put("customProviders",JSONArray().apply{providers.forEach{put(it)};put(definition)}).put("activeCustomProviderId",customId)
+
+    fun rawModel(entry: JSONObject) = entry.optString("modelId", entry.optString("id").removePrefix("$providerId:"))
+
+    val modelOptions = recommendedModels.rows(provider).filter { suggested ->
+        savedModels.none { rawModel(it) == rawModel(suggested) }
+    } + savedModels
+
+    fun selectProvider(id: String, storedModelId: String? = null) {
+        val selections = settings.optJSONObject("modelIdsByProvider") ?: JSONObject()
+        if (storedModelId == null) {
+            selections.put(providerId, if (modelName.isBlank()) "" else "$providerId:$modelName")
+            settings.put("modelIdsByProvider", selections)
+        }
+        provider = if (id.startsWith("custom:")) "custom" else id
+        customId = if (provider == "custom") id.removePrefix("custom:") else ""
+        modelName = (storedModelId ?: selections.optString(id, recommendedModels.rows(provider).firstOrNull()?.optString("modelId").orEmpty())).removePrefix("$id:")
+        key = ""
+        showAddModel = false
+        showModels = false
+        newModelName = ""
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            val record = model.operation("collection-ai-settings") as JSONObject
+            version = record.getInt("version")
+            recommendedModels = record.optJSONObject("models") ?: JSONObject()
+            val stored = record.optJSONObject("settings")
+            if (stored != null) {
+                settings = stored
+                val selected = stored.optString("provider", "openai")
+                val id = if (selected == "custom") "custom:${stored.optString("activeCustomProviderId")}" else selected
+                selectProvider(id, stored.optString("modelId"))
+            } else {
+                modelName = recommendedModels.rows(provider).firstOrNull()?.optString("modelId").orEmpty()
             }
-            val saved=model.operation("collection-ai-settings","PUT",JSONObject().put("version",version).put("settings",settings)) as JSONObject;version=saved.getInt("version");message="Provider preferences saved. The key was not stored."}catch(e:Exception){message="Preferences not saved. Reload if they changed elsewhere."}finally{busy=false}
-    }}){Text("Save provider preferences")}
+            ready = true
+        } catch (e: Exception) {
+            message = "Provider preferences could not be loaded. Reopen to retry."
+        }
+    }
+    Text("AI collections", style = MaterialTheme.typography.titleLarge)
+    TextButton(onClick = done, enabled = !busy) { Text("Back") }
+    Text("Uses your provider account and may incur provider charges. The key stays only on this screen and is sent over HTTPS for this request. Review suggestions before saving.")
+    message?.let { Text(it) }
+    Text("AI Settings", style = MaterialTheme.typography.titleMedium)
+    val canEdit = ready && !busy
+    val providerLabel = selectedCustom?.optString("label") ?: provider.replaceFirstChar { it.uppercase() }
+    TextButton(enabled = canEdit, onClick = { showProviders = !showProviders }) { Text("Provider: $providerLabel") }
+    if (showProviders) {
+        val choices = builtInProviders.map { it to it.replaceFirstChar { char -> char.uppercase() } } +
+            customProviders.map { "custom:${it.optString("id")}" to it.optString("label") }
+        choices.forEach { (id, label) ->
+            TextButton(enabled = canEdit, onClick = { selectProvider(id); showProviders = false }) { Text(label) }
+        }
+    }
+    if (provider == "custom" && selectedCustom != null) {
+        TextButton(enabled = canEdit, onClick = {
+            settings = JSONObject(settings.toString())
+                .put("customProviders", JSONArray(customProviders.filter { it.optString("id") != customId }))
+                .put("customModels", JSONArray(customModels.filter { it.optString("customProviderId") != customId }))
+            selectProvider("openai")
+            settings.optJSONObject("modelIdsByProvider")?.remove(providerId)
+        }) { Text("Remove Provider") }
+    }
+    if (showAddProvider) {
+        OutlinedTextField(newProviderName, { newProviderName = it }, label = { Text("Provider name") }, enabled = canEdit)
+        OutlinedTextField(newProviderEndpoint, { newProviderEndpoint = it }, label = { Text("HTTPS endpoint") }, enabled = canEdit)
+        Button(enabled = canEdit, onClick = {
+            val name = newProviderName.trim()
+            val endpoint = newProviderEndpoint.trim()
+            val uri = runCatching { java.net.URI(endpoint) }.getOrNull()
+            if (name.isEmpty() || name.length > 200 || endpoint.length > 2000 || customProviders.size >= 50 ||
+                uri?.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
+                message = "Enter a provider name and an HTTPS URL without credentials, a query, or a fragment."
+            } else {
+                val id = UUID.randomUUID().toString()
+                val definition = JSONObject().put("id", id).put("label", name).put("baseUrl", endpoint)
+                settings = JSONObject(settings.toString()).put("customProviders", JSONArray(customProviders + definition))
+                selectProvider("custom:$id")
+                newProviderName = ""
+                newProviderEndpoint = ""
+                showAddProvider = false
+                message = null
+            }
+        }) { Text("Add Provider") }
+    } else {
+        TextButton(enabled = canEdit, onClick = { showAddProvider = true }) { Text("Add Provider") }
+    }
+    if (modelOptions.isNotEmpty()) {
+        TextButton(enabled = canEdit, onClick = { showModels = !showModels }) { Text("Models") }
+        if (showModels) modelOptions.forEach { entry ->
+            TextButton(enabled = canEdit, onClick = { modelName = rawModel(entry); showModels = false }) {
+                Text(entry.optString("name", rawModel(entry)))
+            }
+        }
+    }
+    if (savedModels.any { rawModel(it) == modelName }) {
+        TextButton(enabled = canEdit, onClick = {
+            val removed = savedModels.filter { rawModel(it) == modelName }.map { it.optString("id") }.toSet()
+            settings = JSONObject(settings.toString())
+                .put("customModels", JSONArray(customModels.filterNot { it.optString("id") in removed }))
+            modelName = ""
+        }) { Text("Remove Model") }
+    }
+    OutlinedTextField(modelName, { modelName = it }, label = { Text("Model ID") }, enabled = canEdit)
+    if (showAddModel) {
+        OutlinedTextField(newModelName, { newModelName = it }, label = { Text("Model display name") }, enabled = canEdit)
+        Button(enabled = canEdit && modelName.isNotBlank(), onClick = {
+            val raw = modelName.trim()
+            val name = newModelName.trim()
+            if (raw.length > 200 || providerId.length + raw.length >= 300 || name.length > 300 || customModels.size >= 500 || savedModels.any { rawModel(it) == raw }) {
+                message = "Enter a unique model ID of up to 200 characters and a display name of up to 300 characters."
+            } else {
+                val entry = JSONObject().put("id", "$providerId:$raw").put("modelId", raw)
+                    .put("name", name.ifBlank { raw }).put("provider", provider).put("contextWindow", 0).put("source", "manual")
+                if (provider == "custom") entry.put("customProviderId", customId)
+                settings = JSONObject(settings.toString()).put("customModels", JSONArray(customModels + entry))
+                modelName = raw
+                newModelName = ""
+                showAddModel = false
+                message = null
+            }
+        }) { Text("Add Model") }
+    } else {
+        TextButton(enabled = canEdit, onClick = { showAddModel = true }) { Text("Add Model") }
+    }
+    OutlinedTextField(key, { key = it }, label = { Text("Temporary provider key") },
+        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), enabled = canEdit)
+    Button(enabled = canEdit && modelName.trim().length <= 200 && providerId.length + modelName.trim().length < 300, onClick = { scope.launch {
+        busy = true
+        try {
+            val raw = modelName.trim()
+            val modelId = if (raw.isEmpty()) "" else "$providerId:$raw"
+            val updated = JSONObject(settings.toString()).put("provider", provider).put("modelId", modelId)
+            if (provider == "custom") updated.put("activeCustomProviderId", customId)
+            else updated.remove("activeCustomProviderId")
+            val selections = updated.optJSONObject("modelIdsByProvider") ?: JSONObject()
+            updated.put("modelIdsByProvider", selections.put(providerId, modelId))
+            val saved = model.operation("collection-ai-settings", "PUT",
+                JSONObject().put("version", version).put("settings", updated)) as JSONObject
+            version = saved.getInt("version")
+            settings = updated
+            modelName = raw
+            message = "AI settings saved."
+        } catch (e: Exception) {
+            message = "Settings could not be saved. Reopen AI collections if they changed elsewhere."
+        } finally {
+            busy = false
+        }
+    } }) { Text("Save Settings") }
     OutlinedTextField(prompt,{prompt=it},label={Text("Describe the collection you need")},enabled=!busy)
-    Button(enabled=ready&&!busy&&key.isNotBlank()&&modelName.isNotBlank()&&prompt.isNotBlank(),onClick={scope.launch{
+    Button(enabled=ready&&!busy&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
         busy=true;message=null
         try{
             val result=if(provider=="custom")model.customCollection(customEndpoint,key,modelName,prompt,model.operation("native-collection-ai/inventory") as JSONObject)

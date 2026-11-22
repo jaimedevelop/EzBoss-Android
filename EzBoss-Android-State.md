@@ -1,5 +1,17 @@
 # EzBoss Android State
 
+
+## Built-in AI model catalog (November 22, 2026)
+
+- `Operations.kt` reads recommended Anthropic, OpenAI, Google, and DeepSeek model options from the existing AI settings endpoint. The model picker includes those options alongside saved entries. A saved selection remains active when the catalog changes. No Android configuration or database migration is needed.
+- Android Kotlin compilation and JVM tests, the iOS simulator-target build, and desktop and phone-width browser fixtures passed. Native UI interaction and live provider requests remain unverified. No simulator or emulator was started.
+
+
+## AI collection settings (November 22, 2026)
+
+- `Operations.kt` restores Add Provider, Add Model, and Save Settings in AI Collections. The screen lists saved custom providers and models, remembers model selections per provider, and supports removing saved entries. The existing preferences API stores the provider and model details. API keys stay on the screen for the current session. No configuration or database changes.
+- Android debug Kotlin compilation and JVM tests passed in a temporary copy. The iOS simulator-target build and desktop and phone-width browser regression passed. Custom endpoints can be used from the native apps. The browser can save their preferences and uses built-in providers for generation. Native UI interaction remains unverified. No simulator or emulator was started.
+
 ## Signup password checklist (November 15, 2026)
 
 - `auth/ui/NativeIdentityScreen.kt` lists the four signup password requirements: at least eight characters, an uppercase letter, a symbol, and a number. Rules become checkmarks as they are met, and missing rules show red Xs after an attempted signup. The shared auth service enforces the same rules. No Android configuration or database migration is needed.
