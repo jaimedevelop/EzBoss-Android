@@ -89,7 +89,7 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
             Text(kind.replaceFirstChar { it.uppercase() }, color = EzBossDesign.categoryColor(kind), style = MaterialTheme.typography.titleLarge)
         }
         if (destination == "work-orders" && projectId == null) Row { TextButton(onClick={kind="work-orders"}) { Text("Manage jobs") }; TextButton(onClick={kind="assigned"}) { Text("My assigned jobs") } }
-        if(destination=="collections")TextButton(onClick={aiOpen=true}){Text("AI collection assistant")}
+        if(destination=="collections" && selected == null && !creating && !aiOpen)TextButton(onClick={aiOpen=true}){Text("AI collection assistant")}
         when {
             aiOpen -> NativeAICollection(model){aiOpen=false;reload++}
             selected != null -> OperationDetail(model,path,selected!!,kind) { selected=null;reload++ }
@@ -200,6 +200,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var editing by remember { mutableStateOf(false) }
     var managing by remember { mutableStateOf(false) }
     var selectionOpen by remember { mutableStateOf(false) }
+    var addingWithAI by remember(id) { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var delta by remember { mutableStateOf("") }
     var qty by remember { mutableStateOf("1") }
@@ -217,6 +218,15 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
         busy=true;error=null
         try {model.operation("$path/$id"+(if(command.isBlank()) "" else "/$command"),method,body);requestId=UUID.randomUUID().toString();if(method=="DELETE")back() else reload++}catch(e:Exception){error=e.message}finally{busy=false}
     }}
+    if (addingWithAI) {
+        row?.let { current ->
+            NativeAICollection(model, collectionId = id.toIntOrNull(), collectionName = current.label()) {
+                addingWithAI = false
+                reload++
+            }
+        }
+        return
+    }
     TextButton(onClick=back,enabled=!busy){Text("Back")}
     if(busy)EzBossLoadingIndicator()
     error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
@@ -227,6 +237,9 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
         if(selectionOpen){CollectionSelection(model,current){selectionOpen=false;reload++};return}
         Text(current.label(),style=MaterialTheme.typography.titleLarge)
         if(path=="collections") {
+            if (id.toIntOrNull() != null) {
+                TextButton(onClick = { addingWithAI = true }, enabled = !busy) { Text("Add items with AI") }
+            }
             TextButton(onClick={selectionOpen=true},enabled=!busy){Text("Add / change inventory selection")}
             current.rows("itemSelections").forEach{item->Text(item.optString("itemName")+" × "+item.optString("quantity"))}
         }
@@ -432,7 +445,12 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     }
 }
 
-@Composable private fun NativeAICollection(model:AuthViewModel,done:()->Unit) {
+@Composable private fun NativeAICollection(
+    model: AuthViewModel,
+    collectionId: Int? = null,
+    collectionName: String = "",
+    done: () -> Unit,
+) {
     var provider by remember {mutableStateOf("openai")}
     var modelName by remember {mutableStateOf("")}
     var key by remember {mutableStateOf("")}
@@ -456,6 +474,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var preview by remember {mutableStateOf<List<JSONObject>>(emptyList())}
     var busy by remember {mutableStateOf(false)}
     var message by remember {mutableStateOf<String?>(null)}
+    var appendUnconfirmed by remember { mutableStateOf(false) }
     var requestId by remember {mutableStateOf(UUID.randomUUID().toString())}
     val scope=rememberCoroutineScope()
     val builtInProviders = listOf("openai", "anthropic", "google", "deepseek")
@@ -515,7 +534,8 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             }
         }
     }
-    Text("AI collections", style = MaterialTheme.typography.titleLarge)
+    Text(if (collectionId == null) "AI collections" else "Add items with AI", style = MaterialTheme.typography.titleLarge)
+    if (collectionId != null) Text(collectionName, style = MaterialTheme.typography.titleMedium)
     TextButton(onClick = done, enabled = !busy) { Text("Back") }
     Text("Uses your provider account and may incur provider charges. The key stays only on this screen and is sent over HTTPS for this request. Review suggestions before saving.")
     message?.let { Text(it) }
@@ -633,22 +653,64 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             busy = false
         }
     } }) { Text("Save Settings") }
-    OutlinedTextField(prompt,{prompt=it},label={Text("Describe the collection you need")},enabled=!busy)
-    Button(enabled=(ready||canUseSessionSettings)&&!busy&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
+    OutlinedTextField(prompt,{prompt=it},label={Text(if (collectionId == null) "Describe the collection you need" else "Describe what to add")},enabled=!busy&&!appendUnconfirmed)
+    Button(enabled=(ready||canUseSessionSettings)&&!busy&&!appendUnconfirmed&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
         busy=true;message=null
         try{
-            val result=if(provider=="custom")model.customCollection(customEndpoint,key,modelName,prompt,model.operation("native-collection-ai/inventory") as JSONObject)
-            else model.operation("native-collection-ai/generate","POST",JSONObject().put("provider",provider).put("model",modelName).put("prompt",prompt),key) as JSONObject
+            val result = if (provider == "custom") {
+                val query = collectionId?.let { "?collectionId=$it" }.orEmpty()
+                val inventory = model.operation("native-collection-ai/inventory$query") as JSONObject
+                model.customCollection(customEndpoint, key, modelName, prompt, inventory)
+            } else {
+                val body = JSONObject().put("provider", provider).put("model", modelName).put("prompt", prompt)
+                if (collectionId != null) body.put("collectionId", collectionId)
+                model.operation("native-collection-ai/generate", "POST", body, key) as JSONObject
+            }
             proposal=result.getJSONObject("collection");preview=result.rows("preview");requestId=UUID.randomUUID().toString()
         }catch(e:Exception){message="Generation did not complete. Your prompt and previous review are preserved. Check provider/model and retry."}finally{busy=false}
     }}){Text("Generate suggestions")}
     if(busy)EzBossLoadingIndicator()
     proposal?.let { collection ->
         Text("Review collection",style=MaterialTheme.typography.titleMedium)
-        OutlinedTextField(collection.optString("name"),{proposal=JSONObject(collection.toString()).put("name",it)},label={Text("Name")},enabled=!busy)
-        OutlinedTextField(collection.optString("description"),{proposal=JSONObject(collection.toString()).put("description",it)},label={Text("Description")},enabled=!busy)
-        preview.forEach{item->Text(item.optString("name")+" × "+item.optString("quantity"))}
-        Button(enabled=!busy,onClick={scope.launch{
+        if (collectionId == null) {
+            OutlinedTextField(collection.optString("name"),{proposal=JSONObject(collection.toString()).put("name",it)},label={Text("Name")},enabled=!busy)
+            OutlinedTextField(collection.optString("description"),{proposal=JSONObject(collection.toString()).put("description",it)},label={Text("Description")},enabled=!busy)
+        }
+        if (collectionId != null && preview.isEmpty()) Text("No new inventory items to add. Try a different prompt.")
+        preview.forEachIndexed { index, item ->
+            Row {
+                Text(item.optString("name") + " × " + item.optString("quantity"), modifier = Modifier.weight(1f))
+                if (collectionId != null) {
+                    TextButton(enabled = !busy && !appendUnconfirmed, onClick = {
+                        val items = collection.rows("items").filterIndexed { position, _ -> position != index }
+                        proposal = JSONObject(collection.toString()).put("items", JSONArray(items))
+                        preview = preview.filterIndexed { position, _ -> position != index }
+                        requestId = UUID.randomUUID().toString()
+                    }) { Text("Remove") }
+                }
+            }
+        }
+        if (collectionId != null) {
+            Button(enabled = !busy && preview.isNotEmpty(), onClick = { scope.launch {
+                busy = true
+                appendUnconfirmed = true
+                try {
+                    val body = JSONObject().put("requestId", requestId).put("collectionId", collectionId)
+                        .put("items", collection.getJSONArray("items"))
+                    model.operation("native-collection-ai/append", "POST", body)
+                    done()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is ApiException && e.statusCode == 409) {
+                        appendUnconfirmed = false
+                        message = "The additions could not be saved. Generate fresh suggestions and try again."
+                    } else {
+                        message = "Save was not confirmed. Retry adding the same items."
+                    }
+                } finally { busy = false }
+            } }) { Text(if (appendUnconfirmed) "Retry adding items" else "Add to Collection") }
+        } else Button(enabled=!busy,onClick={scope.launch{
             busy=true
             try{model.operation("native-collection-ai/save","POST",JSONObject().put("requestId",requestId).put("collection",collection));proposal=null;preview=emptyList();message="Collection saved. Open Collections to edit quantities or import into a draft."}catch(e:Exception){message="Save not confirmed. Review preserved; retry uses the same save request."}finally{busy=false}
         }}){Text("Save reviewed collection")}

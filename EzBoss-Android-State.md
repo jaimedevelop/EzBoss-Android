@@ -1,5 +1,14 @@
 # EzBoss Android State
 
+## AI settings during legacy reconciliation (November 23, 2026)
+
+- The shared `collection-ai-settings` API returns the model catalog for accounts with no saved preferences and accepts explicit saves while financial reconciliation is pending. `Operations.kt` already supports the empty settings record and version-zero save. No Android code or configuration changes are needed.
+- Local API build, PostgreSQL regression, and desktop and phone-width browser checks passed. The Android contract was checked in source. Native interaction remains unverified. No emulator was started.
+
+## Add inventory to existing collections with AI (November 23, 2026)
+
+- `Operations.kt` opens the AI assistant from collection details. Users review suggestions, remove unwanted items, and add the rest to the same collection. Existing selected quantities are preserved, and retrying the same save does not duplicate items. The API requires migration `130_collection_ai_append.sql`. No Android configuration changes.
+- Android debug Kotlin compilation and JVM tests, the iOS device-target build, phone and desktop browser checks, and the disposable PostgreSQL append regression passed. Live provider requests and native UI interaction remain unverified. No emulator or simulator was started.
 
 ## AI settings load recovery (November 22, 2026)
 
