@@ -1,8 +1,11 @@
 package pro.ezboss.mobile
 
+import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,10 +17,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
 import pro.ezboss.mobile.data.ApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.text.DecimalFormatSymbols
 import java.text.NumberFormat
+import java.time.LocalDate
 import java.util.Locale
 import org.json.JSONObject
 import org.json.JSONArray
@@ -32,6 +40,10 @@ private val projectFormSections = listOf(
     "Schedule" to listOf("startDate", "estimatedEndDate", "actualEndDate"),
     "Progress and notes" to listOf("completionPercentage", "notes", "tags"),
 )
+private val locationLabels = mapOf(
+    "address" to "Street address", "address2" to "Apt or suite (optional)", "city" to "City",
+    "state" to "State", "zipCode" to "ZIP code",
+)
 private val projectStatuses = listOf("planning", "active", "on-hold", "completed", "invoiced", "cancelled")
 
 @Composable fun BusinessRecordsScreen(model: AuthViewModel, destination: String, canWriteProjects: Boolean, canDeleteProjects: Boolean,
@@ -39,6 +51,13 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
     onLinkedRecords: (projectId: String, section: String, archived: Boolean) -> Unit) {
     val project=destination=="projects"
     val path=if(project) "projects" else "finance-records"
+    var creationStep by remember { mutableIntStateOf(0) }
+    var estimateSearch by remember { mutableStateOf("") }
+    var estimateOptions by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var workerOptions by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var selectedEstimates by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedWorkers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var additionalLocations by remember { mutableStateOf<List<Map<String, String>>>(emptyList()) }
     var creationRequestId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var appliedArchive by rememberSaveable { mutableStateOf(false) }
@@ -95,10 +114,17 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
             busy = false
         }
     }
-    LaunchedEffect(detailId, selected != null, page) { scrollState.scrollTo(0) }
+    val creating = project && selected?.has("id") == false
+    val firstEstimate = estimateOptions.firstOrNull { it.optString("id") == selectedEstimates.firstOrNull() }
+    val estimateClientId = firstEstimate?.optString("clientId")
+    LaunchedEffect(detailId, selected != null, page, creationStep) { scrollState.scrollTo(0) }
     fun selectClient(client: JSONObject, forNewProject: Boolean) {
         clientId = client.optString("id")
         if (!forNewProject) return
+        client.optJSONObject("location")?.let { location ->
+            values = values + addressKeys.associateWith { key -> location.optString(key).takeUnless { location.isNull(key) }.orEmpty() }
+            return
+        }
         val prefix = if (client.optBoolean("billingEqualToService", true)) "billing" else "service"
         val suffixes = listOf("Address", "Address2", "City", "State", "ZipCode")
         values = values + addressKeys.zip(suffixes).associate { (field, suffix) ->
@@ -115,6 +141,49 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
             if (!row.has("id")) values = values + ("completionPercentage" to "0")
         }
         clientId=row.optString("clientId","");status=row.optString("status","planning")
+    }
+    fun loadCreationOptions(start: Boolean = false) = scope.launch {
+        busy = true
+        error = null
+        try {
+            val options = model.operation("projects/creation-options") as JSONObject
+            fun optionsFor(key: String): List<JSONObject> {
+                val array = options.getJSONArray(key)
+                return (0 until array.length()).map { array.getJSONObject(it) }
+            }
+            clients = optionsFor("clients")
+            estimateOptions = optionsFor("estimates")
+            workerOptions = optionsFor("workers")
+            if (start) {
+                creationStep = 0
+                estimateSearch = ""
+                selectedEstimates = emptyList()
+                selectedWorkers = emptySet()
+                additionalLocations = emptyList()
+                edit(JSONObject())
+            } else {
+                selectedEstimates = selectedEstimates.filter { id -> estimateOptions.any { it.optString("id") == id } }
+                selectedWorkers = selectedWorkers.intersect(workerOptions.map { it.optString("id") }.toSet())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Could not load project options. Retry."
+        } finally {
+            busy = false
+        }
+    }
+    fun showLocations(skipEstimates: Boolean) {
+        error = null
+        if (skipEstimates) {
+            selectedEstimates = emptyList()
+        } else if (estimateClientId != null && clientId != estimateClientId) {
+            clients.firstOrNull { it.optString("id") == estimateClientId }?.let { selectClient(it, true) }
+            firstEstimate?.optJSONObject("location")?.takeIf { !it.isNull("address") && it.optString("address").isNotBlank() }?.let { location ->
+                values = values + addressKeys.associateWith { key -> location.optString(key).takeUnless { location.isNull(key) }.orEmpty() }
+            }
+        }
+        creationStep = 1
     }
     fun openProjectEditor(row: JSONObject) = scope.launch {
         busy = true
@@ -183,7 +252,10 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
     }
     BackHandler(enabled = detailId != null || (project && selected != null)) {
         if (!busy) {
-            if (selected != null) reload++ else closeDetail()
+            if (creating && creationStep > 0) {
+                creationStep--
+                error = null
+            } else if (selected != null) reload++ else closeDetail()
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(scrollState).imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -194,7 +266,7 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                 style = MaterialTheme.typography.titleLarge,
             )
             HorizontalDivider()
-        } else {
+        } else if (detailId == null) {
             PageHeading(if (project) "Projects" else "Finances", if (project) "Projects, clients and progress" else "Records and linked payment summaries")
         }
         if(busy)EzBossLoadingIndicator()
@@ -203,9 +275,11 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
             TextButton(onClick = { closeDetail() }, enabled = !busy) { Text(if (onBackFromProject == null) "Back to projects" else "Back to estimates") }
             detail?.let { row ->
                 val archived = !row.isNull("archivedAt")
-                Text(row.optString("name"), style = MaterialTheme.typography.headlineSmall, color = EzBossDesign.Ink)
-                Text(listOf(row.optString("projectNumber"), row.optString("clientName"))
-                    .filter { it.isNotBlank() }.joinToString(" · "), color = EzBossDesign.Muted)
+                RecordDetailHeading(
+                    title = row.optString("name"),
+                    subtitle = listOf(row.optString("projectNumber"), row.optString("clientName"))
+                        .filter { it.isNotBlank() }.joinToString(" · "),
+                )
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (canWriteProjects && !archived) OutlinedButton(onClick = { openProjectEditor(row) }, enabled = !busy) {
                         Text("Edit")
@@ -225,8 +299,8 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                                 style = MaterialTheme.typography.labelLarge)
                             HorizontalDivider(Modifier.width(88.dp), thickness = 2.dp, color = EzBossDesign.Orange)
                         }
-                        listOf("Documents" to "documents", "Work orders" to "work-orders",
-                            "Purchase orders" to "purchasing", "Punch-list" to "punch-list", "Inspections" to "inspections"
+                        listOf("Documents" to "documents", "Work orders" to "work-orders", "Team" to "team",
+                            "Inventory & Purchasing" to "inventory-purchasing", "Shipping & Receiving" to "shipments", "Punch-list" to "punch-list", "Inspections" to "inspections"
                         ).forEach { (title, section) ->
                             TextButton(onClick = { onLinkedRecords(row.getString("id"), section, archived) }, enabled = !busy) {
                                 Text(title, color = EzBossDesign.Muted)
@@ -259,7 +333,17 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                         projectMoney(row, "currentBudget")?.let { Text("Budget: $it") }
                         projectMoney(row, "actualCost")?.let { Text("Spent: $it") }
                         row.optJSONObject("serviceAddress")?.let { address ->
-                            Text("Site: " + addressKeys.map { address.optString(it) }.filter { it.isNotBlank() }.joinToString(", "))
+                            Text("Primary location: " + addressKeys.map { address.optString(it) }.filter { it.isNotBlank() }.joinToString(", "))
+                        }
+                        row.optJSONArray("additionalLocations")?.let { sites ->
+                            for (index in 0 until sites.length()) {
+                                val site = sites.getJSONObject(index)
+                                Text("Additional location ${index + 1}: " + addressKeys.map { site.optString(it) }
+                                    .filter { it.isNotBlank() }.joinToString(", "))
+                            }
+                        }
+                        row.optJSONArray("workers")?.takeIf { it.length() > 0 }?.let { workers ->
+                            Text("Workers: " + (0 until workers.length()).joinToString(", ") { workers.getJSONObject(it).getString("name") })
                         }
                         listOf("description", "notes").forEach { key ->
                             row.optString(key).takeIf { it.isNotBlank() && it != "null" }?.let { Text(it) }
@@ -300,7 +384,7 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                 }, enabled = !busy && search.length <= 500) { Text("Apply filters") }
                 TextButton(onClick = { reload++ }, enabled = !busy) { Text("Refresh / retry") }
             }
-            if (canWriteProjects) Button(onClick = { openProjectEditor(JSONObject()) }, enabled = !busy) { Text("Create project") }
+            if (canWriteProjects) Button(onClick = { loadCreationOptions(start = true) }, enabled = !busy) { Text("Create project") }
             rows.forEach { row ->
                 WorkspaceRecord(row.optString("name"), listOf("projectNumber", "clientName", "status").joinToString(" · ") { row.optString(it) }) {
                     if (!busy) { message = null; detailId = row.getString("id") }
@@ -332,7 +416,103 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                     enabled = !busy,
                 )
             }
-            if (project) {
+            if (creating) {
+                Text("Step ${creationStep + 1} of 3", style = MaterialTheme.typography.labelLarge)
+                when (creationStep) {
+                    0 -> {
+                        Text("Add existing estimates", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(estimateSearch, { estimateSearch = it }, label = { Text("Search estimates") },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+                        Text("${selectedEstimates.size} selected · Select estimates for the same client.")
+                        val matches = estimateOptions.filter {
+                            "${it.optString("estimateNumber")} ${it.optString("clientName")}".contains(estimateSearch.trim(), ignoreCase = true)
+                        }
+                        if (matches.isEmpty()) Text(if (estimateSearch.isBlank()) "No available estimates." else "No matching estimates.")
+                        matches.forEach { estimate ->
+                            val id = estimate.optString("id")
+                            ProjectOptionCheckbox(
+                                "${estimate.optString("estimateNumber")} · ${estimate.optString("clientName")}",
+                                id in selectedEstimates, !busy && (estimateClientId == null || estimateClientId == estimate.optString("clientId")),
+                            ) { checked -> selectedEstimates = if (checked) selectedEstimates + id else selectedEstimates - id }
+                        }
+                        OutlinedButton(onClick = { showLocations(true) }, enabled = !busy) { Text("No existing estimates") }
+                        TextButton(onClick = { loadCreationOptions() }, enabled = !busy) { Text("Refresh estimates") }
+                        Button(onClick = { showLocations(false) }, enabled = !busy && selectedEstimates.isNotEmpty()) { Text("Continue") }
+                    }
+                    1 -> {
+                        Text("Add workers and locations", style = MaterialTheme.typography.titleMedium)
+                        Text("Who's working and where?")
+                        Text("Workers (optional)", style = MaterialTheme.typography.titleSmall)
+                        if (workerOptions.isEmpty()) Text("No active workers available.")
+                        workerOptions.forEach { worker ->
+                            val id = worker.optString("id")
+                            ProjectOptionCheckbox(worker.optString("name"), id in selectedWorkers, !busy) { checked ->
+                                selectedWorkers = if (checked) selectedWorkers + id else selectedWorkers - id
+                            }
+                        }
+                        var clientMenu by remember { mutableStateOf(false) }
+                        Box {
+                            OutlinedButton(onClick = { clientMenu = true }, enabled = !busy && estimateClientId == null) {
+                                Text(clients.firstOrNull { it.optString("id") == clientId }?.optString("name") ?: "Select a client")
+                            }
+                            DropdownMenu(expanded = clientMenu, onDismissRequest = { clientMenu = false }) {
+                                clients.forEach { client ->
+                                    DropdownMenuItem(text = { Text(client.optString("name")) }, onClick = {
+                                        selectClient(client, true)
+                                        clientMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        Text("Primary location", style = MaterialTheme.typography.titleSmall)
+                        ProjectLocationFields(values, !busy) { key, value -> values = values + (key to value) }
+                        additionalLocations.forEachIndexed { index, location ->
+                            Text("Additional location ${index + 1}", style = MaterialTheme.typography.titleSmall)
+                            ProjectLocationFields(location, !busy) { key, value ->
+                                additionalLocations = additionalLocations.mapIndexed { position, site ->
+                                    if (position == index) site + (key to value) else site
+                                }
+                            }
+                            TextButton(onClick = {
+                                additionalLocations = additionalLocations.filterIndexed { position, _ -> position != index }
+                            }, enabled = !busy) { Text("Remove location") }
+                        }
+                        OutlinedButton(onClick = { additionalLocations = additionalLocations + listOf(emptyMap()) },
+                            enabled = !busy && additionalLocations.size < 25) { Text("Add another location") }
+                        Button(onClick = {
+                            val required = addressKeys.filter { it != "address2" }
+                            if (clientId.isBlank() || (listOf(values) + additionalLocations).any { site ->
+                                    required.any { site[it].isNullOrBlank() }
+                                }) {
+                                error = "Select a client and complete each location."
+                            } else {
+                                error = null
+                                creationStep = 2
+                            }
+                        }, enabled = !busy) { Text("Continue") }
+                    }
+                    else -> {
+                        Text("Project details", style = MaterialTheme.typography.titleMedium)
+                        OutlinedTextField(values["name"].orEmpty(), { values = values + ("name" to it) },
+                            label = { Text("Project name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+                        listOf("startDate" to "Start date", "estimatedEndDate" to "Estimated end date").forEach { (key, label) ->
+                            val context = LocalContext.current
+                            val date = values[key]?.takeIf { it.isNotEmpty() }
+                            OutlinedButton(enabled = !busy, onClick = {
+                                val initial = (date ?: values["startDate"]?.takeIf { it.isNotEmpty() })?.let(LocalDate::parse) ?: LocalDate.now()
+                                DatePickerDialog(context, { _, year, month, day ->
+                                    values = values + (key to LocalDate.of(year, month + 1, day).toString())
+                                }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+                            }) { Text(if (date == null) "Set ${label.lowercase()}" else "$label: $date") }
+                        }
+                        OutlinedTextField(values["budget"].orEmpty(), { values = values + ("budget" to it) },
+                            label = { Text("Budget (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                        OutlinedTextField(values["description"].orEmpty(), { values = values + ("description" to it) },
+                            label = { Text("Description (optional)") }, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+                    }
+                }
+            } else if (project) {
                 projectFormSections.forEachIndexed { index, (title, keys) ->
                     if (index > 0) HorizontalDivider()
                     Text(title, style = MaterialTheme.typography.titleMedium)
@@ -358,7 +538,7 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                 Text("Manual record fields do not alter the invoice payment ledger. Record payments or refunds on the document.")
                 financeKeys.forEach { field(it) }
             }
-            Button(enabled=!busy,onClick={scope.launch{
+            if (!creating || creationStep == 2) Button(enabled=!busy,onClick={scope.launch{
                 busy=true;error=null;message=null
                 try {
                     if(project) {
@@ -377,8 +557,29 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                             body.put("tags", JSONArray(tagText.lines().map { it.trim() }.filter { it.isNotEmpty() }))
                         }
                         if (row.has("id")) body.put("version", row.getString("version"))
-                        else body.put("creationRequestId", creationRequestId)
-                        model.operation(path+(if(row.has("id"))"/"+row.getString("id") else ""),if(row.has("id"))"PATCH" else "POST",body)
+                        else {
+                            val budgetText = values["budget"].orEmpty().trim()
+                            val separator = DecimalFormatSymbols.getInstance().decimalSeparator
+                            val budget = if (budgetText.isEmpty()) 0.0 else budgetText.replace(separator, '.').toDoubleOrNull()
+                            if (budget == null || !budget.isFinite() || budget < 0) {
+                                error = "Enter a valid budget."
+                                return@launch
+                            }
+                            val start = values["startDate"].orEmpty()
+                            val end = values["estimatedEndDate"].orEmpty()
+                            if (values["name"].isNullOrBlank() || start.isEmpty() || end.isEmpty() || end < start) {
+                                error = "Enter a project name and valid dates with the end on or after the start."
+                                return@launch
+                            }
+                            body.put("creationRequestId", creationRequestId)
+                                .put("linkEstimateIds", JSONArray(selectedEstimates))
+                                .put("assignedEmployees", JSONArray(selectedWorkers.sorted()))
+                                .put("additionalLocations", JSONArray(additionalLocations.map { JSONObject(it) }))
+                                .put("originalBudget", budget)
+                                .put("currentBudget", budget)
+                        }
+                        val result = model.operation(path+(if(row.has("id"))"/"+row.getString("id") else ""),if(row.has("id"))"PATCH" else "POST",body)
+                        if (creating) detailId = (result as? JSONObject)?.optString("id")?.takeIf { it.isNotBlank() }
                     } else {
                         val data=JSONObject();financeKeys.forEach{data.put(it,values[it].orEmpty())}
                         if(row.has("version"))model.operation(path+"/"+row.getString("id"),"PUT",JSONObject().put("version",row.getInt("version")).put("data",data))
@@ -396,10 +597,35 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
             }}) {
                 Text(if (!project) "Save" else if (row.has("id")) "Save Changes" else "Create Project")
             }
-            TextButton(onClick = { selected = null; reload++ }, enabled = !busy) {
-                Text(if (project) "Cancel" else "Discard / reload")
+            TextButton(onClick = {
+                if (creating && creationStep > 0) {
+                    creationStep--
+                    error = null
+                } else {
+                    selected = null
+                    reload++
+                }
+            }, enabled = !busy) {
+                Text(if (creating && creationStep > 0) "Back" else if (project) "Cancel" else "Discard / reload")
             }
         }
+    }
+}
+
+@Composable
+private fun ProjectOptionCheckbox(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Checkbox(checked, onCheckedChange = null, enabled = enabled)
+        Text(label)
+    }
+}
+
+@Composable
+private fun ProjectLocationFields(location: Map<String, String>, enabled: Boolean, onChange: (String, String) -> Unit) {
+    addressKeys.forEach { key ->
+        OutlinedTextField(location[key].orEmpty(), { onChange(key, it) },
+            label = { Text(locationLabels.getValue(key)) }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled)
     }
 }
 

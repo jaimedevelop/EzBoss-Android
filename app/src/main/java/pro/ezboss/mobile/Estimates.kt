@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +64,40 @@ private val estimateRowsSaver = listSaver<List<EstimateListItem>, String>(
 
 private val listStates = listOf("All", "Draft", "Estimate", "Change order", "Invoice")
 private val clientStates = listOf("Any", "Sent", "Viewed", "Accepted", "Denied", "On hold", "Expired", "No client status")
+@Composable
+private fun EstimateHistoryEntries(events: List<EstimateHistory>) {
+    if (events.isEmpty()) {
+        Text("No revision history yet.")
+        return
+    }
+    val zone = ZoneId.systemDefault()
+    val timeFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(zone)
+    val dayFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+    val days = events.groupBy { runCatching { Instant.parse(it.date).atZone(zone).toLocalDate() }.getOrNull() }
+    days.entries.sortedWith(compareBy(nullsLast()) { it.key }).forEach { (day, revisions) ->
+        Text(day?.format(dayFormat) ?: "Unknown date", fontWeight = FontWeight.SemiBold)
+        revisions.forEach { event ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(event.changes)
+                val time = runCatching { timeFormat.format(Instant.parse(event.date)) }.getOrDefault(event.date)
+                Text("${event.actor} · $time", color = EzBossDesign.Muted, fontSize = 12.sp)
+                event.details.forEach { change ->
+                    val removed = change.kind == "removed"
+                    val color = if (removed) Color(0xFF9B2020) else Color(0xFF176B36)
+                    val decoration = if (removed) TextDecoration.LineThrough else TextDecoration.None
+                    Text(if (removed) "Removed" else "Added", color = color, fontWeight = FontWeight.SemiBold)
+                    Text(change.label, color = color, textDecoration = decoration)
+                    if (change.quantity != null && change.unitPrice != null && change.total != null) {
+                        val quantity = NumberFormat.getNumberInstance().format(change.quantity)
+                        Text("$quantity × ${money(change.unitPrice)} = ${money(change.total)}", color = color, textDecoration = decoration)
+                    }
+                    if (change.notes.isNotBlank()) Text(change.notes, color = color)
+                }
+            }
+        }
+    }
+}
+
 private fun money(value: Double) = NumberFormat.getCurrencyInstance(Locale.US).format(value)
 private fun label(value: String) = value.split('-', '_').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
 
@@ -378,10 +413,7 @@ private fun label(value: String) = value.split('-', '_').joinToString(" ") { it.
                 else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     DetailSection(tab) {
                         when (tab) {
-                            "History" -> if (value.history.isEmpty()) Text("No revision history yet.") else value.history.forEach { event ->
-                                Text(event.changes)
-                                Text("${event.actor} · ${event.date}", color = EzBossDesign.Muted, fontSize = 12.sp)
-                            }
+                            "History" -> EstimateHistoryEntries(value.history)
                             "Timeline" -> {
                                 Text("Viewed by Customer", fontWeight = FontWeight.SemiBold)
                                 Text(if (value.customerViews.any { it.matchesCurrent == true }) "Current version viewed" else "Current version awaiting a view",
@@ -715,7 +747,7 @@ private data class EstimateClaim(
 
 @Composable private fun EstimateInformation(value: EstimateDetail) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(value.invoiceNumber?.takeIf { value.estimateState == "invoice" } ?: value.number, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        RecordDetailHeading(value.invoiceNumber?.takeIf { value.estimateState == "invoice" } ?: value.number)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { StatusBadge(label(value.estimateState), value.estimateState); StatusBadge(value.clientState?.let(::label) ?: "No client status", value.clientState) }
         DetailSection("Customer / project") { Text(value.customer); if (value.email.isNotBlank()) Text(value.email); if (value.phone.isNotBlank()) Text(value.phone); if (value.address.isNotBlank()) Text(value.address); if (value.projectDescription.isNotBlank()) Text(value.projectDescription) }
         if (value.validUntil.isNotBlank()) Text("Valid until ${value.validUntil}", color = EzBossDesign.Muted)
@@ -822,7 +854,9 @@ private data class EstimateClaim(
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        TextButton(onClick = onClose, enabled = !busy || !ready) { Text("Back to documents") }
+        TextButton(onClick = onClose, enabled = !busy || !ready) {
+            Text(if (projectId != null) "Back to project documents" else "Back to documents")
+        }
         Text(if (id == null) "Estimate draft" else "Edit document", style = MaterialTheme.typography.headlineSmall)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (busy) EzBossLoadingIndicator()

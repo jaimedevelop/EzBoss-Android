@@ -15,7 +15,7 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class Account(val id: String, val auth0Id: String, val email: String, val displayName: String?, val roleName: String?, val isSuperuser: Boolean, val pageKeys: List<String>, val featureKeys: List<String>)
-class ApiException(val statusCode: Int, message: String) : IOException(message)
+class ApiException(val statusCode: Int, message: String, val storeUrl: String? = null) : IOException(message)
 
 class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), private val identityDiscovery: Boolean = false) {
     private val baseUrl = baseUrl.trimEnd('/')
@@ -143,8 +143,19 @@ class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), priva
             .method(method, if (method == "GET" || (method == "DELETE" && body == null)) null else (body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())).build()
         val transport = if (providerKey == null) http else http.newBuilder().callTimeout(60,TimeUnit.SECONDS).build()
         transport.newCall(request).execute().use { response ->
+            if (!response.isSuccessful && path == "inventory/store-search" && response.code !in listOf(401, 403)) {
+                val details = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                val url = details?.optString("storeUrl")?.let { runCatching { java.net.URI(it) }.getOrNull() }
+                val storeUrl = url?.takeIf { it.scheme == "https" && it.host == "www.homedepot.com" }?.toString()
+                throw ApiException(response.code, details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Home Depot search failed.", storeUrl)
+            }
+            if (response.code in listOf(400, 404, 409) && method == "POST" && path.startsWith("projects/") && path.endsWith("/team")) {
+                val details = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+                throw ApiException(response.code, details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not add the team member.")
+            }
             if (!response.isSuccessful) throw ApiException(response.code, when(response.code) {
-                409 -> "This item changed or the request conflicts with current state. Refresh before changing it."
+                409 -> if (method == "DELETE" && path.startsWith("inventory/")) "The item is linked to records that require it."
+                    else "This item changed or the request conflicts with current state. Refresh before changing it."
                 403 -> "This action is not allowed in this company."
                 else -> "Action was not confirmed (${response.code}). Your input is preserved; check it and retry."
             })
@@ -230,7 +241,27 @@ class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), priva
                 }
             }.orEmpty(),
             currentRevision = row.optInt("currentRevision"), collectionHold = row.optBoolean("collectionHold"),
-            history = row.optJSONArray("revisionsHistory")?.let { events -> (0 until events.length()).map { index -> events.getJSONObject(index).let { EstimateHistory(it.optString("date"), it.optString("changes"), usableName(it.opt("modifiedByName")) ?: "Actor recorded") } } } ?: emptyList(),
+            history = row.optJSONArray("revisionsHistory")?.let { events ->
+                (0 until events.length()).map { index ->
+                    val event = events.getJSONObject(index)
+                    val changes = event.optJSONObject("details")?.optJSONArray("historyChanges")
+                    EstimateHistory(event.optString("date"), event.optString("changes"),
+                        usableName(event.opt("modifiedByName")) ?: "Actor recorded",
+                        changes?.let { entries ->
+                            (0 until entries.length()).mapNotNull { changeIndex ->
+                                entries.optJSONObject(changeIndex)?.let { change ->
+                                    EstimateHistoryChange(
+                                        change.optString("kind"), change.optString("label"),
+                                        change.optDouble("quantity").takeIf(Double::isFinite),
+                                        change.optDouble("unitPrice").takeIf(Double::isFinite),
+                                        change.optDouble("total").takeIf(Double::isFinite),
+                                        change.optString("notes"),
+                                    )
+                                }
+                            }
+                        }.orEmpty())
+                }
+            }.orEmpty(),
             showSubtotal = settings?.optBoolean("showSubtotal", true) ?: true, showTax = settings?.optBoolean("showTax", true) ?: true, showTotal = settings?.optBoolean("showTotal", true) ?: true,
         )
     }
@@ -314,7 +345,8 @@ internal fun draftPayload(draft: JSONObject): JSONObject {
     return result
 }
 
-data class EstimateHistory(val date: String, val changes: String, val actor: String)
+data class EstimateHistory(val date: String, val changes: String, val actor: String, val details: List<EstimateHistoryChange> = emptyList())
+data class EstimateHistoryChange(val kind: String, val label: String, val quantity: Double?, val unitPrice: Double?, val total: Double?, val notes: String)
 
 internal fun nativeAIReview(proposal:JSONObject,inventory:JSONObject):JSONObject {
     val name=proposal.getString("name");val description=proposal.getString("description")

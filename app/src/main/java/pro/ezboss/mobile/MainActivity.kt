@@ -62,6 +62,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import pro.ezboss.mobile.auth.*
 import pro.ezboss.mobile.data.Account
@@ -192,6 +193,58 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
         require(path in listOf("account/lifecycle","account/deletion-requests","account/terms-acceptance") || Regex("account/deletion-requests/[a-fA-F0-9-]{36}/cancel").matches(path))
         return authenticatedRequest(accountOnly = true) { api.operation(it, "", path, method, body) }
     }
+    private data class InventoryDeleteKey(val account: String, val membership: String, val path: String)
+    private val inventoryDeletes = androidx.compose.runtime.mutableStateMapOf<InventoryDeleteKey, String?>()
+
+    private fun inventoryDeleteKey(path: String): InventoryDeleteKey? {
+        val account = (state as? AuthState.Authenticated)?.account ?: return null
+        return InventoryDeleteKey(account.id, membership ?: return null, path)
+    }
+
+    fun inventoryItemHidden(path: String): Boolean {
+        val key = inventoryDeleteKey(path) ?: return false
+        return inventoryDeletes.containsKey(key) && inventoryDeletes[key] == null
+    }
+
+    fun inventoryDeleteErrors(path: String): List<String> {
+        val scope = inventoryDeleteKey(path) ?: return emptyList()
+        return inventoryDeletes.mapNotNull { (key, message) ->
+            message?.takeIf { key.account == scope.account && key.membership == scope.membership && key.path.startsWith("$path/") }
+        }
+    }
+
+    fun deleteInventoryItem(path: String, name: String) {
+        val key = inventoryDeleteKey(path) ?: return
+        if (inventoryItemHidden(path)) return
+        inventoryDeletes[key] = null
+        viewModelScope.launch {
+            for (attempt in 0..3) {
+                try {
+                    if (inventoryDeleteKey(path) != key) {
+                        inventoryDeletes.remove(key)
+                        return@launch
+                    }
+                    authenticatedRequest { token -> api.operation(token, key.membership, path, method = "DELETE") }
+                    return@launch
+                } catch (e: CancellationException) {
+                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw e
+                    // Session revalidation can invalidate the current request.
+                } catch (e: Exception) {
+                    val status = (e as? ApiException)?.statusCode
+                    if (status == 404) return@launch
+                    val retryable = status == 408 || status == 429 || (status != null && status >= 500) ||
+                        (status == null && e is java.io.IOException)
+                    if (!retryable) {
+                        inventoryDeletes[key] = "Could not delete $name. ${e.message ?: "Please try again."}"
+                        return@launch
+                    }
+                }
+                if (attempt < 3) kotlinx.coroutines.delay(500L shl attempt)
+            }
+            inventoryDeletes[key] = "Could not confirm deletion of $name. Please try again."
+        }
+    }
+
     suspend fun operation(path: String, method: String = "GET", body: org.json.JSONObject? = null, providerKey: String? = null) = authenticatedRequest { api.operation(it, company(), path, method, body, providerKey) }
     suspend fun customCollection(endpoint: String,key: String,model: String,prompt: String,inventory: org.json.JSONObject) = authenticatedRequest { api.customCollection(endpoint,key,model,prompt,inventory) }
     suspend fun taskPhoto(path: String, jpeg: ByteArray, requestId: String) = authenticatedRequest { api.taskPhoto(it, company(), path, jpeg, requestId) }
@@ -531,7 +584,7 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                 }
                 else if (destination.route in listOf("inventory", "collections", "work-orders", "purchasing")) OperationsScreen(model, destination.route, canOpen)
                 else if (destination.route in listOf("projects","finance")) BusinessRecordsScreen(model, destination.route, canWriteProjects, canDeleteProjects) { projectId, section, archived ->
-                    val query = if (archived && section in listOf("documents", "inspections", "punch-list")) "?archived=true" else ""
+                    val query = if (archived && section in listOf("documents", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
                     navController.navigate("projects/${android.net.Uri.encode(projectId)}/$section$query")
                 }
                 else if (destination.route == "people") PeopleSettingsScreen(model, false)
@@ -546,7 +599,7 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                     model, "projects", canWriteProjects, canDeleteProjects,
                     initialProjectId = id, onBackFromProject = { navController.popBackStack() },
                 ) { projectId, section, archived ->
-                    val query = if (archived && section in listOf("documents", "inspections", "punch-list")) "?archived=true" else ""
+                    val query = if (archived && section in listOf("documents", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
                     navController.navigate("projects/${android.net.Uri.encode(projectId)}/$section$query")
                 }
             }
@@ -559,18 +612,27 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                 navController.navigate("estimates/$documentId")
             }
         }
+        composable("projects/{projectId}/team?archived={archived}",
+            arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
+            val id = entry.arguments?.getString("projectId").orEmpty()
+            val canAdd = canWriteProjects && entry.arguments?.getBoolean("archived") != true
+            if (id.isNotEmpty() && canOpen("projects")) ProjectTeamScreen(model, id, canAdd) { orderId ->
+                navController.navigate("work-orders/${android.net.Uri.encode(orderId)}")
+            }
+        }
         composable("projects/{projectId}/inspections?archived={archived}",
             arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
             val id = entry.arguments?.getString("projectId").orEmpty()
             val canAdd = canWriteProjects && entry.arguments?.getBoolean("archived") != true
             if (id.isNotEmpty() && canOpen("projects")) ProjectInspectionsScreen(model, id, canAdd, onOpenWorkOrder = { orderId ->
                 navController.navigate("work-orders/${android.net.Uri.encode(orderId)}")
-            }) { inspectionId ->
+            }) { inspectionId, punch ->
                 val archived = entry.arguments?.getBoolean("archived") == true
-                navController.navigate("projects/${android.net.Uri.encode(id)}/inspections/$inspectionId/notes?archived=$archived")
+                val section = if (punch) "punch-list" else "notes"
+                navController.navigate("projects/${android.net.Uri.encode(id)}/inspections/$inspectionId/$section?archived=$archived")
             }
         }
-        listOf("punch-list", "inspections/{inspectionId}/notes").forEach { section ->
+        listOf("punch-list", "inspections/{inspectionId}/notes", "inspections/{inspectionId}/punch-list").forEach { section ->
             composable("projects/{projectId}/$section?archived={archived}",
                 arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
                 val id = entry.arguments?.getString("projectId").orEmpty()
@@ -584,6 +646,9 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                         ProjectUpdateNotesScreen(model, notesPath, "Punch-list", canAdd, punchList = true, projectId = id) { orderId ->
                             navController.navigate("work-orders/${android.net.Uri.encode(orderId)}")
                         }
+                    } else if (section.endsWith("/punch-list")) {
+                        ProjectUpdateNotesScreen(model, "$path/inspections/${android.net.Uri.encode(inspectionId)}/punch-list/notes",
+                            "Inspection Punch List", canAdd, punchList = true, inspectionPunchList = true)
                     } else {
                         ProjectUpdateNotesScreen(model, notesPath, "Update Notes", canAdd)
                     }
@@ -594,6 +659,15 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
             val id = entry.arguments?.getString("workOrderId").orEmpty()
             if (id.isNotEmpty() && canOpen("projects")) {
                 ProjectWorkOrderDetailScreen(model, id) { navController.popBackStack() }
+            }
+        }
+        listOf("inventory-purchasing", "shipments").forEach { section ->
+            composable("projects/{projectId}/$section?archived={archived}",
+                arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
+                val id = entry.arguments?.getString("projectId").orEmpty()
+                if (id.isNotEmpty() && canOpen("projects")) ProjectInventoryScreen(
+                    model, id, archived = entry.arguments?.getBoolean("archived") == true, shipping = section == "shipments",
+                )
             }
         }
         listOf("work-orders", "purchasing").forEach { section ->

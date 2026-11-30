@@ -27,7 +27,7 @@ import java.util.UUID
 @Composable
 fun ProjectInspectionsScreen(
     model: AuthViewModel, projectId: String, canAdd: Boolean,
-    onOpenWorkOrder: (String) -> Unit, onOpenNotes: (String) -> Unit,
+    onOpenWorkOrder: (String) -> Unit, onOpenEntries: (String, Boolean) -> Unit,
 ) {
     val path = "projects/${Uri.encode(projectId)}/inspections"
     val scope = rememberCoroutineScope()
@@ -41,10 +41,14 @@ fun ProjectInspectionsScreen(
     var saving by remember(path) { mutableStateOf(false) }
     var requestId by rememberSaveable(path) { mutableStateOf<String?>(null) }
     var location by rememberSaveable(path) { mutableStateOf("") }
+    var inspectorName by rememberSaveable(path) { mutableStateOf("") }
+    var previous by rememberSaveable(path) { mutableStateOf(false) }
+    var notes by rememberSaveable(path) { mutableStateOf("") }
     var date by rememberSaveable(path) { mutableStateOf("") }
     var requiredItems by rememberSaveable(path) { mutableStateOf("") }
     var editingId by rememberSaveable(path) { mutableStateOf<String?>(null) }
-    val validDraft = requiredItems.length <= 4000 && (editingId != null || location.trim().length in 1..250)
+    val validDraft = notes.length <= 4000 && requiredItems.length <= 4000 &&
+        (editingId != null || (inspectorName.trim().length in 1..250 && location.trim().length <= 250))
 
     LaunchedEffect(path, revision) {
         loadError = null
@@ -63,36 +67,64 @@ fun ProjectInspectionsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { Text("Inspections", style = MaterialTheme.typography.headlineSmall) }
+        item {
+            Text("Inspections", style = MaterialTheme.typography.headlineSmall)
+            if (requestId == null) saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
         if (canAdd && rows != null) {
             item {
                 val id = requestId
                 if (id == null) {
-                    Button(onClick = {
+                    Button(enabled = !saving, onClick = {
                         editingId = null
                         requiredItems = ""
                         location = ""
+                        inspectorName = ""
+                        previous = false
+                        notes = ""
                         date = LocalDate.now().toString()
                         saveError = null
                         requestId = UUID.randomUUID().toString()
                     }) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Add Upcoming Inspection")
+                        Text("Add Inspection")
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (editingId == null) {
+                            for (isPrevious in listOf(true, false)) {
+                                val label = if (isPrevious) "Previous Inspection" else "Upcoming Inspection"
+                                FilterChip(
+                                    selected = previous == isPrevious,
+                                    onClick = { previous = isPrevious },
+                                    label = { Text(label) },
+                                    enabled = !saving,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = inspectorName, onValueChange = { inspectorName = it },
+                                label = { Text("Inspector name") }, singleLine = true, enabled = !saving,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedButton(enabled = !saving, onClick = {
+                                val selected = LocalDate.parse(date)
+                                DatePickerDialog(context, { _, year, month, day ->
+                                    date = LocalDate.of(year, month + 1, day).toString()
+                                }, selected.year, selected.monthValue - 1, selected.dayOfMonth).show()
+                            }) { Text("Date: $date") }
+                            OutlinedTextField(
+                                value = location, onValueChange = { location = it },
+                                label = { Text("Location (optional)") }, singleLine = true, enabled = !saving,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         OutlinedTextField(
-                            value = location, onValueChange = { location = it },
-                            label = { Text("Location") }, singleLine = true, enabled = !saving && editingId == null,
+                            value = notes, onValueChange = { notes = it },
+                            label = { Text("Notes") }, minLines = 3, maxLines = 8, enabled = !saving,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedButton(enabled = !saving && editingId == null, onClick = {
-                            val selected = LocalDate.parse(date)
-                            DatePickerDialog(context, { _, year, month, day ->
-                                date = LocalDate.of(year, month + 1, day).toString()
-                            }, selected.year, selected.monthValue - 1, selected.dayOfMonth).show()
-                        }) { Text("Date: $date") }
                         OutlinedTextField(
                             value = requiredItems, onValueChange = { requiredItems = it },
                             label = { Text("Required Items") }, minLines = 3, maxLines = 8, enabled = !saving,
@@ -106,9 +138,11 @@ fun ProjectInspectionsScreen(
                                 saveError = null
                                 val inspectionId = editingId
                                 val endpoint = if (inspectionId == null) path else "$path/${Uri.encode(inspectionId)}"
-                                val body = JSONObject().put("requiredItems", requiredItems)
+                                val body = JSONObject().put("requiredItems", requiredItems).put("notes", notes)
                                 if (inspectionId == null) {
                                     body.put("id", id).put("location", location.trim()).put("scheduledDate", date)
+                                        .put("inspectorName", inspectorName.trim())
+                                        .put("inspectionType", if (previous) "previous" else "upcoming")
                                 }
                                 scope.launch {
                                     try {
@@ -127,7 +161,6 @@ fun ProjectInspectionsScreen(
                             }) {
                                 Text(when {
                                     saving -> "Saving…"
-                                    editingId != null -> "Save Required Items"
                                     else -> "Save Inspection"
                                 })
                             }
@@ -145,12 +178,28 @@ fun ProjectInspectionsScreen(
                 TextButton(onClick = { revision++ }) { Text("Retry") }
             }
             inspections == null -> item { CircularProgressIndicator() }
-            inspections.isEmpty() -> item { Text("No inspections scheduled.") }
+            inspections.isEmpty() -> item { Text("No inspections yet.") }
             else -> items(inspections, key = { it.getString("id") }) { inspection ->
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text(inspection.getString("location"), style = MaterialTheme.typography.titleMedium)
-                        Text(inspection.getString("scheduledDate"), style = MaterialTheme.typography.bodyMedium)
+                        val inspectionId = inspection.getString("id")
+                        val scheduledDate = inspection.getString("scheduledDate")
+                        val previousInspection = when (inspection.optString("inspectionType")) {
+                            "previous" -> true
+                            "upcoming" -> false
+                            else -> scheduledDate < LocalDate.now().toString()
+                        }
+                        val hasPunchList = inspection.optBoolean("hasPunchList")
+                        Text(if (previousInspection) "Previous Inspection" else "Upcoming Inspection", style = MaterialTheme.typography.titleMedium)
+                        inspection.optString("inspectorName").takeIf { it.isNotEmpty() }?.let { Text(it) }
+                        Text(scheduledDate, style = MaterialTheme.typography.bodyMedium)
+                        inspection.getString("location").takeIf { it.isNotEmpty() }?.let { Text(it) }
+                        val inspectionNotes = inspection.optString("notes")
+                        if (inspectionNotes.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Notes", style = MaterialTheme.typography.titleSmall)
+                            Text(inspectionNotes)
+                        }
                         val items = inspection.optString("requiredItems")
                         if (items.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
@@ -158,18 +207,47 @@ fun ProjectInspectionsScreen(
                             Text(items)
                         }
                         if (canAdd && requestId == null) {
-                            TextButton(onClick = {
-                                val id = inspection.getString("id")
-                                editingId = id
-                                requestId = id
-                                location = inspection.getString("location")
-                                date = inspection.getString("scheduledDate")
+                            TextButton(enabled = !saving, onClick = {
+                                editingId = inspectionId
+                                requestId = inspectionId
+                                notes = inspectionNotes
                                 requiredItems = items
                                 saveError = null
                                 scope.launch { listState.scrollToItem(0) }
-                            }) { Text(if (items.isEmpty()) "Add Required Items" else "Edit Required Items") }
+                            }) { Text("Edit Notes & Required Items") }
                         }
-                        TextButton(onClick = { onOpenNotes(inspection.getString("id")) }) { Text("Update Notes") }
+                        TextButton(enabled = !saving && requestId == null, onClick = {
+                            onOpenEntries(inspectionId, false)
+                        }) { Text("Update Notes") }
+                        if (hasPunchList || canAdd) {
+                            TextButton(enabled = !saving && requestId == null, onClick = {
+                                if (saving) return@TextButton
+                                if (hasPunchList) {
+                                    onOpenEntries(inspectionId, true)
+                                } else {
+                                    saving = true
+                                    saveError = null
+                                    scope.launch {
+                                        try {
+                                            model.operation("$path/$inspectionId/punch-list", "POST", JSONObject())
+                                            rows = rows?.map { row ->
+                                                if (row.getString("id") == inspectionId) {
+                                                    JSONObject(row.toString()).put("hasPunchList", true)
+                                                } else row
+                                            }
+                                            onOpenEntries(inspectionId, true)
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: Exception) {
+                                            saveError = error.message ?: "Could not create the punch list."
+                                            listState.scrollToItem(0)
+                                        } finally {
+                                            saving = false
+                                        }
+                                    }
+                                }
+                            }) { Text(if (hasPunchList) "Open Punch List" else "Create punchlist") }
+                        }
                     }
                 }
             }
@@ -181,7 +259,7 @@ fun ProjectInspectionsScreen(
 @Composable
 fun ProjectUpdateNotesScreen(
     model: AuthViewModel, path: String, title: String, canAdd: Boolean,
-    punchList: Boolean = false, projectId: String? = null, onOpenWorkOrder: (String) -> Unit = {},
+    punchList: Boolean = false, projectId: String? = null, inspectionPunchList: Boolean = false, onOpenWorkOrder: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val workOrders = if (projectId != null) rememberProjectWorkOrders(model, projectId) else null
@@ -223,7 +301,7 @@ fun ProjectUpdateNotesScreen(
             else -> {
                 if (punchList) item {
                     val prepItems = notes.filter { it.has("completed") }
-                    Text(if (prepItems.isEmpty()) "No prep items yet."
+                    Text(if (prepItems.isEmpty()) if (inspectionPunchList) "No punch-list items yet." else "No prep items yet."
                         else "${prepItems.count { !it.getBoolean("completed") }} of ${prepItems.size} items open")
                     statusError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -236,8 +314,8 @@ fun ProjectUpdateNotesScreen(
                                 requestId = UUID.randomUUID().toString()
                                 note = ""
                                 saveError = null
-                            }) { Text("Add Prep Item") }
-                            TextButton(enabled = !saving, onClick = {
+                            }) { Text(if (inspectionPunchList) "Add Punch-list Item" else "Add Prep Item") }
+                            if (!inspectionPunchList) TextButton(enabled = !saving, onClick = {
                                 addingItem = false
                                 requestId = UUID.randomUUID().toString()
                                 note = ""
@@ -247,7 +325,11 @@ fun ProjectUpdateNotesScreen(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = note, onValueChange = { note = it }, label = { Text(if (addingItem) "What needs to be done before inspection?" else "Update note") },
+                                value = note, onValueChange = { note = it }, label = { Text(when {
+                                    !addingItem -> "Update note"
+                                    inspectionPunchList -> "What needs to be done?"
+                                    else -> "What needs to be done before inspection?"
+                                }) },
                                 minLines = 3, maxLines = 8, enabled = !saving, modifier = Modifier.fillMaxWidth(),
                             )
                             saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }

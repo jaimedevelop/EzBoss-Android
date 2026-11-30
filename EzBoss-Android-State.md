@@ -1,5 +1,88 @@
 # EzBoss Android State
 
+## Project Team (November 29, 2026)
+
+- The project dashboard opens Team through `MainActivity.kt` and `ProjectTeam.kt`. Project editors can add an existing active employee by email or phone. Collapsed team rows expand into linked work orders, assigned tasks, and recent timecards with clock-in coordinates when available.
+- `Operations.kt` requests foreground location at clock-in using permissions declared in `AndroidManifest.xml`. Clock-in continues when location is unavailable. The shared API requires migration `134_project_team_clock_in_location.sql` and Work Orders read access for timecards and coordinates.
+- The Android debug build and JVM tests passed. Shared PostgreSQL tests verified contact matching, GPS persistence, clock-in without location, and Work Orders access. Native UI and device location permissions remain unverified. No emulator was started.
+
+## Project inventory and purchasing (November 29, 2026)
+
+- The project dashboard opens Inventory & Purchasing and Shipping & Receiving. Users can assign stock, create project purchase orders, review order status and costs, and edit shipping and receiving details. The flow uses `ProjectInventory.kt`, project navigation, and the existing order detail screen. The shared API requires migration `133_project_inventory_purchasing.sql`. No Android configuration changes.
+- Debug Kotlin compilation and JVM tests passed. On-device interaction remains unverified. No emulator was started.
+
+## Project inspection details and punch lists (November 29, 2026)
+
+- `ProjectInspections.kt` and `MainActivity.kt` support Previous and Upcoming inspections with an inspector name, date, optional location, and editable notes and required items. Each inspection can have a linked punch list with items that can be marked ready or reopened. Existing inspection update notes and the project punch list remain available.
+- The shared API requires migration `132_inspection_details.sql`. No Android configuration changes.
+- Debug Kotlin compilation and JVM test tasks passed. The shared PostgreSQL regression, desktop and phone-width browser fixture, and iOS device build also passed. Native interaction remains unverified. No emulator or simulator was started.
+
+## Project creation steps (November 29, 2026)
+
+- Projects → Create project in `BusinessRecords.kt` guides contractors through optional estimate linking, workers and locations, then project details. The project overview displays the saved workers and sites. The flow uses the shared project creation options endpoint and requires no Android configuration changes or database migration.
+- Debug Kotlin compilation and JVM tests passed. Native UI interaction remains unverified. No emulator was started.
+
+## Project work order list (November 29, 2026)
+
+- The project Work Orders tab in `Operations.kt` uses estimate-style cards with the work order number, customer, creation date, originating estimate when available, and a status badge. A status filter narrows the project list. `EzBossTheme.kt` supplies the work order badge colors. No configuration changes.
+- Debug Kotlin compilation and JVM tests passed. Native interaction remains unverified. No emulator was started.
+
+## Home Depot lookup caching and fallback (November 26, 2026)
+
+- Product creation shows retailer-specific errors and an **Open in Home Depot** link when the API lookup is blocked. The shared API caches successful lookups for 24 hours and honors retailer retry windows. No Android configuration changes.
+- Debug Kotlin compilation and JVM tests passed. Native interaction was not exercised. No emulator or simulator was started.
+
+## Home Depot product import (November 26, 2026)
+
+- Inventory → Products → Create can search by name, SKU, or Home Depot product link. `Operations.kt` uses the shared store-search API, pre-fills a reviewable draft, and opens matching inventory records directly. The API requires migration `131_store_search_cache.sql`. No Android configuration changes.
+- Debug Kotlin compilation and JVM tests passed. The shared API save and duplicate checks passed with fixtures. Native interaction remains unverified, and the live Home Depot listing returned HTTP 403 from the development environment. No emulator or simulator was started.
+
+## Estimate revision history (November 26, 2026)
+
+- The History tab groups saved events by device-local date. `Estimates.kt` and `data/ApiClient.kt` show persisted line and photo changes with green Added and red Removed labels, matching iOS and web. Photo uploads and removals are recorded by the shared API. The native estimate editor has no photo upload control. No Android configuration or database migration.
+- Debug Kotlin compilation, JVM tests and the shared API history regressions passed. On-device interaction remains unverified. No emulator was started.
+
+
+## Estimate image visibility (November 26, 2026)
+
+- The shared API now enables customer-facing images when creating an estimate and preserves the saved setting when an unrelated update omits it. Android and iOS use the same creation endpoint. Image upload and the visibility switch are available in the web estimate editor. No Android app code or configuration changes.
+- Verified the native creation contract and visibility updates against disposable PostgreSQL. No emulator or simulator was started.
+
+## Background inventory deletion (November 26, 2026)
+
+- `Operations.kt` returns to the list immediately after confirmation for products, labor, tools, and equipment. `MainActivity.kt` keeps deletes in the view model so navigation and overlapping list loads preserve the pending removal. Transient errors are retried, and a rejected delete restores the row and shows an error. `data/ApiClient.kt` explains inventory delete conflicts. No Android configuration or database changes.
+- Debug Kotlin compilation and JVM tests passed. On-device interaction remains unverified. No emulator was started.
+
+## Project detail header (November 25, 2026)
+
+- `BusinessRecords.kt` uses the estimate detail heading for project names and metadata. `Estimates.kt` and `ui/theme/EzBossTheme.kt` share the heading styles. Project actions still follow the existing permissions and archive state. No configuration or API changes.
+- Debug Kotlin compilation and JVM tests passed. Device UI interaction remains unverified. No emulator was started.
+
+## Shared custom AI connector (November 24, 2026)
+
+- `Operations.kt` sends the custom provider URL, model, and temporary key through the authenticated Collection AI generation endpoint, matching iOS and web. EzBoss forwards requests to public HTTPS Chat Completions endpoints on port 443. The updated API must be available before client rollout. No Android configuration or database changes.
+- Android debug Kotlin compilation and JVM tests passed. Native UI interaction and a live Token Plan request remain unverified. No emulator was started.
+
+## AI settings save confirmation (November 24, 2026)
+
+- `Operations.kt` disables Save Settings after a successful save and shows “Saved” until the provider, model, or temporary key changes. No configuration changes.
+- Debug Kotlin compilation and JVM tests passed. Native UI interaction remains unverified. No emulator was started.
+
+## Custom AI providers (November 24, 2026)
+
+- `Operations.kt` and `data/ApiClient.kt` already let users enter a custom HTTPS chat-completions endpoint, model, and temporary key. Desktop and mobile browsers now have a custom-provider flow. No Android app code or configuration changes.
+- Verified the Android flow in source. No emulator was started.
+
+## Undo AI collection removals (November 23, 2026)
+
+- `Operations.kt` lets users remove suggestions from new and existing collection previews and undo removals in reverse order. Undo restores the original row and quantity. Pending saves retain their request ID and disable draft edits. The native draft lives in the open screen, while web uses tab session storage to recover after a browser refresh.
+- Android debug Kotlin compilation and JVM tests passed. Native UI interaction remains unverified. No emulator was started.
+
+## AI collection preview (November 23, 2026)
+
+- `Operations.kt` shows a collapsible Collection Preview with the collection name, an item count, and separate Products, Labor, Tools, and Equipment sections. New suggestions open the preview, and the save or add action remains available when it is collapsed. No configuration changes.
+- Android debug Kotlin compilation and JVM tests passed, along with the iOS device build and styled browser regression at phone and desktop widths. Native UI interaction remains unverified. No simulator or emulator was started.
+
 ## AI settings during legacy reconciliation (November 23, 2026)
 
 - The shared `collection-ai-settings` API returns the model catalog for accounts with no saved preferences and accepts explicit saves while financial reconciliation is pending. `Operations.kt` already supports the empty settings record and version-zero save. No Android code or configuration changes are needed.
@@ -106,6 +189,10 @@
 
 - `MainActivity.kt` and `Estimates.kt` label the estimate dashboard's Back action “Back to project documents” when opened through the project. The action returns to that project's Documents screen, including after a new draft is saved. No Android configuration changes.
 - Android debug assembly and JVM tests passed. The iOS simulator-target build and desktop and phone-width browser regression passed. Native navigation was not tested interactively. No simulator or emulator was started.
+
+### Project draft editor (November 29, 2026)
+
+- `Estimates.kt` labels the draft editor’s existing exit action “Back to project documents” when opened from a project. Android debug Kotlin compilation passed. Interactive navigation remains unverified. No configuration changes or emulator launch.
 
 ## Project estimate deletion (November 11, 2026)
 

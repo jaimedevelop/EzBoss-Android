@@ -75,14 +75,24 @@ private val AppTypography = Typography(
     }
 }
 
+@Composable fun RecordDetailHeading(title: String, subtitle: String = "") {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, color = EzBossDesign.Ink, style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold)
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, color = EzBossDesign.Muted, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
 /** Status colors convey document/client state, independently of brand accents. */
 @Composable fun StatusBadge(text: String, state: String?) {
     val (background, foreground) = when (state) {
-        "invoice", "accepted" -> Color(0xFFDCFCE7) to Color(0xFF166534)
-        "estimate", "sent" -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
-        "viewed" -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
-        "denied", "expired" -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
-        "change-order", "on-hold" -> Color(0xFFFFEDD5) to Color(0xFF9A3412)
+        "invoice", "accepted", "completed" -> Color(0xFFDCFCE7) to Color(0xFF166534)
+        "estimate", "sent", "in-progress" -> Color(0xFFDBEAFE) to Color(0xFF1D4ED8)
+        "viewed", "review" -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
+        "denied", "expired", "cancelled" -> Color(0xFFFEE2E2) to Color(0xFFB91C1C)
+        "change-order", "on-hold", "revisions" -> Color(0xFFFFEDD5) to Color(0xFF9A3412)
         else -> Color(0xFFF3F4F6) to Color(0xFF4B5563)
     }
     Surface(color = background, contentColor = foreground, shape = RoundedCornerShape(50)) {

@@ -1,7 +1,19 @@
 package pro.ezboss.mobile
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.os.CancellationSignal
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +54,9 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
     var creating by remember(path) { mutableStateOf(false) }
     var aiOpen by remember { mutableStateOf(false) }
     var search by remember(path) { mutableStateOf("") }
+    val projectWorkOrders = path == "work-orders" && projectId != null
+    var status by remember(projectId) { mutableStateOf("") }
+    var statusMenuOpen by remember { mutableStateOf(false) }
     var busy by remember(path) { mutableStateOf(false) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     var page by remember(path) { mutableIntStateOf(0) }
@@ -92,29 +107,96 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
         if(destination=="collections" && selected == null && !creating && !aiOpen)TextButton(onClick={aiOpen=true}){Text("AI collection assistant")}
         when {
             aiOpen -> NativeAICollection(model){aiOpen=false;reload++}
-            selected != null -> OperationDetail(model,path,selected!!,kind) { selected=null;reload++ }
-            creating -> OperationEditor(model,path,kind,null) { creating=false;reload++ }
+            selected != null -> OperationDetail(model, path, selected!!, kind, back = { selected = null; reload++ },
+                onInventoryDeleted = { selected = null })
+            creating -> OperationEditor(model, path, kind, null, openExisting = { id ->
+                creating = false
+                selected = id
+            }) { creating = false; reload++ }
             else -> {
                 OutlinedTextField(search,{search=it},label={Text("Search")},modifier=Modifier.fillMaxWidth())
+                if (projectWorkOrders) {
+                    Box {
+                        OutlinedButton(onClick = { statusMenuOpen = true }) {
+                            Text(status.takeIf { it.isNotEmpty() }?.let(::workOrderStatusLabel) ?: "All work orders")
+                        }
+                        DropdownMenu(expanded = statusMenuOpen, onDismissRequest = { statusMenuOpen = false }) {
+                            listOf("", "pending", "in-progress", "review", "revisions", "completed", "cancelled").forEach { value ->
+                                DropdownMenuItem(
+                                    text = { Text(if (value.isEmpty()) "All work orders" else workOrderStatusLabel(value)) },
+                                    onClick = { status = value; statusMenuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (busy) EzBossLoadingIndicator()
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
                 TextButton(onClick={page=0;reload++},enabled=!busy) { Text("Refresh / retry") }
                 if (projectId == null && destination in listOf("inventory","collections","purchasing")) Button(onClick={creating=true}) { Text("Create") }
-                if (rows.isEmpty() && !busy && error == null) Text(if (projectId == null) "No items in this company." else "No linked records.")
+                val visibleRows = if (destination == "inventory") rows.filterNot { model.inventoryItemHidden("$path/${it.identifier()}") } else rows
+                if (destination == "inventory") model.inventoryDeleteErrors(path).forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (visibleRows.isEmpty() && !busy && error == null) Text(if (projectId == null) "No items in this company." else "No linked records.")
                 if(more)TextButton(onClick={page++},enabled=!busy){Text("Load more")}
-                rows.filter { it.label().contains(search,ignoreCase=true) }.forEach { row ->
-                    WorkspaceRecord(row.label(), row.optString("status", "")) { selected = row.identifier() }
+                val matchingRows = visibleRows.filter { row ->
+                    row.label().contains(search, ignoreCase = true) &&
+                        (!projectWorkOrders || status.isEmpty() || row.optString("status") == status)
+                }
+                if (projectWorkOrders && visibleRows.isNotEmpty() && matchingRows.isEmpty()) Text("No matching work orders.")
+                matchingRows.forEach { row ->
+                    if (projectWorkOrders) {
+                        ProjectWorkOrderCard(row) { selected = row.identifier() }
+                    } else {
+                        WorkspaceRecord(row.label(), row.optString("status", "")) { selected = row.identifier() }
+                    }
                 }
             }
         }
     }
 }
 
-@Composable private fun OperationEditor(model: AuthViewModel,path: String,kind: String,row: JSONObject?,done:()->Unit) {
+private fun workOrderStatusLabel(status: String) =
+    status.split('-').joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
+
+@Composable
+private fun ProjectWorkOrderCard(row: JSONObject, onOpen: () -> Unit) {
+    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth(), shape = EzBossDesign.CardShape,
+        colors = CardDefaults.cardColors(containerColor = EzBossDesign.Surface),
+        border = BorderStroke(1.dp, EzBossDesign.Border), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
+        Column(Modifier.padding(EzBossDesign.PagePadding), verticalArrangement = Arrangement.spacedBy(EzBossDesign.Gap)) {
+            Text(row.label(), color = EzBossDesign.Link, style = MaterialTheme.typography.titleMedium)
+            row.optString("customerName", "").takeIf { it.isNotBlank() }?.let {
+                Text(it, color = EzBossDesign.Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            val created = row.optString("createdAt", "")
+            val date = runCatching {
+                java.time.Instant.parse(created).atZone(java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM))
+            }.getOrDefault(created.take(10))
+            val estimate = row.optString("estimateNumber", "").takeIf { it.isNotBlank() }?.let { "Estimate $it" }
+            Text(listOfNotNull(date.ifBlank { "Date unavailable" }, estimate).joinToString(" · "),
+                color = EzBossDesign.Muted, style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider()
+            val status = row.optString("status", "")
+            StatusBadge(workOrderStatusLabel(status).ifBlank { "Status unavailable" }, status)
+        }
+    }
+}
+
+@Composable private fun OperationEditor(
+    model: AuthViewModel, path: String, kind: String, row: JSONObject?,
+    openExisting: (String) -> Unit = {}, done: () -> Unit,
+) {
     var name by remember { mutableStateOf(row?.optString("name") ?: "") }
     var description by remember { mutableStateOf(row?.optString("description") ?: "") }
     var price by remember { mutableStateOf((if(kind=="labor") row?.optJSONArray("flatRates")?.optJSONObject(0)?.optString("rate","0") else row?.optString(if(kind in listOf("tools","equipment")) "minimumCustomerCharge" else "unitPrice", "0")) ?: "0") }
     var hierarchy by remember { mutableStateOf(listOf("trade","section","category","subcategory","type").associateWith { row?.optString(it+"Id")?.takeIf { value->value!="null" } ?: "" }) }
+    var storeQuery by remember { mutableStateOf("") }
+    var storeResults by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var imported by remember { mutableStateOf<JSONObject?>(null) }
+    var storeLoading by remember { mutableStateOf(false) }
+    var storeUrl by remember { mutableStateOf<String?>(null) }
+    var sku by remember { mutableStateOf("") }
     var vendor by remember { mutableStateOf("") }
     var quantity by remember { mutableStateOf("1") }
     var referenceKind by remember { mutableStateOf("product") }
@@ -132,6 +214,57 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
         }
     }
     if(error!=null) Text(error!!,color=MaterialTheme.colorScheme.error)
+    if (path == "inventory/products" && row == null) {
+        OutlinedTextField(storeQuery, { storeQuery = it }, label = { Text("Home Depot name, SKU, or link") })
+        TextButton(enabled = !storeLoading && !busy && storeQuery.isNotBlank(), onClick = {
+            scope.launch {
+                storeLoading = true
+                storeResults = null
+                storeUrl = null
+                error = null
+                try {
+                    val response = model.operation("inventory/store-search", "POST",
+                        JSONObject().put("store", "home_depot").put("query", storeQuery.trim())) as JSONObject
+                    storeResults = response.rows("results")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.message ?: "Home Depot search failed."
+                    storeUrl = (e as? ApiException)?.storeUrl
+                } finally {
+                    storeLoading = false
+                }
+            }
+        }) { Text("Search Home Depot") }
+        if (storeLoading) EzBossLoadingIndicator()
+        storeUrl?.let { url ->
+            val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+            TextButton(onClick = { uriHandler.openUri(url) }) { Text("Open in Home Depot") }
+        }
+        if (storeResults?.isEmpty() == true) Text("No Home Depot products found.")
+        storeResults?.forEach { product ->
+            val existing = product.optInt("existingProductId") > 0
+            TextButton(enabled = !busy, onClick = {
+                if (existing) {
+                    openExisting(product.optString("existingProductId"))
+                } else {
+                    imported = product
+                    name = product.optString("name")
+                    description = product.optString("description")
+                    sku = product.optString("sku")
+                    price = if (product.isNull("price")) "" else product.optString("price")
+                    storeResults = null
+                }
+            }) { Text(product.optString("name") + if (existing) " (already in inventory)" else "") }
+        }
+        imported?.let { product ->
+            val details = listOf("brand", "internetNumber", "modelNumber")
+                .mapNotNull { field -> product.optString(field).takeIf { it.isNotBlank() && it != "null" } }
+            if (details.isNotEmpty()) Text(details.joinToString(" · "))
+            OutlinedTextField(sku, { sku = it }, label = { Text("Supplier SKU") })
+            if (price.isBlank()) Text("Retail price unavailable.")
+        }
+    }
     if(purchasing) {
         OutlinedTextField(vendor,{vendor=it},label={Text("Supplier")})
         Column { listOf("product","tool","equipment","manual").chunked(2).forEach { group -> Row { group.forEach { type -> TextButton(onClick={referenceKind=type}) { Text(type) } } } } }
@@ -154,7 +287,7 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
     if(kind in listOf("products","labor","tools","equipment") || (purchasing && referenceKind=="manual")) OutlinedTextField(price,{price=it},label={Text("Unit price")})
     Row {
         TextButton(onClick=done,enabled=!busy) { Text("Cancel") }
-        Button(enabled=!busy,onClick={scope.launch {
+        Button(enabled=!busy && !storeLoading,onClick={scope.launch {
             busy=true;error=null
             try {
                 var body=JSONObject().put("name",name).put("description",description)
@@ -166,7 +299,19 @@ fun OperationsScreen(model: AuthViewModel, destination: String, canOpen: (String
                     else rates.getJSONObject(0).put("rate",price.toBigDecimal())
                     body.put("flatRates",rates)
                 }
-                if(kind=="products") body.put("unitPrice",price.toBigDecimal().also { require(it.signum()>=0) })
+                if (kind == "products") {
+                    val amount = if (imported != null && price.isBlank()) java.math.BigDecimal.ZERO else price.toBigDecimal()
+                    require(amount.signum() >= 0)
+                    body.put("unitPrice", amount)
+                    imported?.let { product ->
+                        body.put("sku", sku).put("supplier", "Home Depot").put("storeSource", product)
+                        if (!product.isNull("imageUrl")) body.put("imageUrl", product.optString("imageUrl"))
+                        if (sku.isNotBlank()) body.put("skus", JSONArray().put(JSONObject().put("store", "Home Depot").put("sku", sku)))
+                        if (price.isNotBlank()) body.put("priceEntries", JSONArray().put(JSONObject()
+                            .put("store", "Home Depot").put("price", amount)
+                            .put("lastUpdated", product.optString("observedAt").take(10).takeIf { it.isNotEmpty() })))
+                    }
+                }
                 if(kind=="tools") body.put("minimumCustomerCharge",price.toBigDecimal().also { require(it.signum()>=0) })
                 if(kind=="equipment") { body.put("minimumCustomerCharge",price.toBigDecimal().also { require(it.signum()>=0) });if(row==null)body.put("equipmentType","owned").put("status","available") }
                 if(purchasing) {
@@ -193,7 +338,56 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     }
 }
 
-@Composable private fun OperationDetail(model:AuthViewModel,path:String,id:String,kind:String,back:()->Unit) {
+@Composable
+private fun ClockInButton(enabled: Boolean, submit: (JSONObject) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var locating by remember { mutableStateOf(false) }
+    fun capture() {
+        scope.launch {
+            try {
+                val manager = context.getSystemService(LocationManager::class.java)
+                val permission = if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                    LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
+                val point = withTimeoutOrNull(5000) {
+                    suspendCancellableCoroutine<Location?> { continuation ->
+                        val cancellation = CancellationSignal()
+                        continuation.invokeOnCancellation { cancellation.cancel() }
+                        try {
+                            LocationManagerCompat.getCurrentLocation(manager, permission, cancellation, ContextCompat.getMainExecutor(context)) {
+                                if (continuation.isActive) continuation.resume(it)
+                            }
+                        } catch (_: IllegalArgumentException) {
+                            if (continuation.isActive) continuation.resume(null)
+                        } catch (_: SecurityException) {
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+                }
+                val body = JSONObject()
+                if (point != null) body.put("location", JSONObject().put("latitude", point.latitude).put("longitude", point.longitude))
+                submit(body)
+            } finally {
+                locating = false
+            }
+        }
+    }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.any { it }) capture()
+        else {
+            locating = false
+            submit(JSONObject())
+        }
+    }
+    TextButton(enabled = enabled && !locating, onClick = {
+        locating = true
+        val requested = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (requested.any { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }) capture()
+        else permissions.launch(requested)
+    }) { Text(if (locating) "Getting location…" else "clock in") }
+}
+
+@Composable internal fun OperationDetail(model:AuthViewModel,path:String,id:String,kind:String,back:()->Unit,onInventoryDeleted:()->Unit = back, readOnlyPurchase: Boolean = false) {
     var row by remember(id) { mutableStateOf<JSONObject?>(null) }
     var error by remember(id) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -253,14 +447,16 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             Button(enabled=!busy,onClick={val n=delta.toDoubleOrNull();if(n==null||!n.isFinite()||n==0.0)error="Enter a nonzero stock change" else action("adjust-stock",JSONObject().put("requestId",requestId).put("onHandChange",n))}){Text("Apply stock change")}
         }
         if(path=="purchase-orders") {
-            if(current.optString("status")=="draft") Button(enabled=!busy,onClick={action("submit",JSONObject().put("version",current.optInt("version")))}){Text("Submit order")}
-            if(current.optString("status") in listOf("draft","ordered","partially_received")) TextButton(enabled=!busy,onClick={action("cancel",JSONObject().put("version",current.optInt("version")))}){Text("Cancel order")}
-            OutlinedTextField(supplier,{supplier=it},label={Text("Actual supplier")})
-            OutlinedTextField(qty,{qty=it},label={Text("Quantity received")})
-            OutlinedTextField(price,{price=it},label={Text("Actual unit price")})
+            if(!readOnlyPurchase && current.optString("status")=="draft") Button(enabled=!busy,onClick={action("submit",JSONObject().put("version",current.optInt("version")))}){Text("Submit order")}
+            if(!readOnlyPurchase && current.optString("status") in listOf("draft","ordered","partially_received")) TextButton(enabled=!busy,onClick={action("cancel",JSONObject().put("version",current.optInt("version")))}){Text("Cancel order")}
+            if (!readOnlyPurchase && current.optString("status") in listOf("ordered","partially_received")) {
+                OutlinedTextField(supplier,{supplier=it},label={Text("Actual supplier")})
+                OutlinedTextField(qty,{qty=it},label={Text("Quantity received")})
+                OutlinedTextField(price,{price=it},label={Text("Actual unit price")})
+            }
             current.rows("lineItems").forEach { line ->
                 Text(line.optString("nameSnapshot")+": ordered "+line.optString("quantity")+" / received "+line.optString("quantityReceived"))
-                if(current.optString("status") in listOf("ordered","partially_received")) Button(enabled=!busy,onClick={
+                if(!readOnlyPurchase && current.optString("status") in listOf("ordered","partially_received")) Button(enabled=!busy,onClick={
                     val q=qty.toDoubleOrNull();val p=price.toDoubleOrNull()
                     if(q==null||!q.isFinite()||q<=0||p==null||!p.isFinite()||p<0)error="Enter valid receipt amounts"
                     else action("receipts",JSONObject().put("idempotencyKey",requestId).put("supplier",supplier).put("items",JSONArray().put(JSONObject().put("itemId",line.getString("id")).put("quantityReceived",q).put("actualUnitPrice",p))))
@@ -287,11 +483,33 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
                     }
                 }){Text(if(task.optBoolean("isCompleted")) "Completed" else "Complete task")}
             }
-            if(assigned)listOf("clock-in","start-break","end-break","start-lunch","end-lunch","clock-out").forEach { command -> TextButton(enabled=!busy,onClick={action("attendance/$command")}){Text(command.replace('-',' '))} }
+            if (assigned) {
+                ClockInButton(enabled = !busy) { body -> action("attendance/clock-in", body) }
+                listOf("start-break", "end-break", "start-lunch", "end-lunch", "clock-out").forEach { command ->
+                    TextButton(enabled = !busy, onClick = { action("attendance/$command") }) { Text(command.replace('-', ' ')) }
+                }
+            }
             else if(current.optString("status")=="review") Button(enabled=!busy,onClick={action("approval",JSONObject().put("version",current.optInt("version")))}){Text("Approve work order")}
         }
     }
-    if(confirmDelete)AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete this item?")},confirmButton={TextButton(onClick={confirmDelete=false;action("",method="DELETE")}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this item?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    if (path.startsWith("inventory/")) {
+                        model.deleteInventoryItem("$path/$id", row?.label() ?: "Item")
+                        onInventoryDeleted()
+                    } else {
+                        action("", method = "DELETE")
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 @Composable private fun TaskPhoto(model:AuthViewModel,path:String,confirmed:()->Unit) {
@@ -466,15 +684,18 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     var recommendedModels by remember { mutableStateOf(JSONObject()) }
     var settings by remember {mutableStateOf(JSONObject().put("provider","openai").put("modelId","").put("customProviders",JSONArray()).put("customModels",JSONArray()))}
     var version by remember {mutableIntStateOf(0)}
+    var settingsSaved by remember { mutableStateOf(false) }
     var ready by remember {mutableStateOf(false)}
     var settingsLoadError by remember { mutableStateOf<String?>(null) }
     var canUseSessionSettings by remember { mutableStateOf(false) }
     var settingsRetry by remember { mutableIntStateOf(0) }
     var proposal by remember {mutableStateOf<JSONObject?>(null)}
     var preview by remember {mutableStateOf<List<JSONObject>>(emptyList())}
+    var removed by remember { mutableStateOf<List<Triple<Int, JSONObject, JSONObject>>>(emptyList()) }
+    var previewExpanded by remember { mutableStateOf(true) }
     var busy by remember {mutableStateOf(false)}
     var message by remember {mutableStateOf<String?>(null)}
-    var appendUnconfirmed by remember { mutableStateOf(false) }
+    var saveUnconfirmed by remember { mutableStateOf(false) }
     var requestId by remember {mutableStateOf(UUID.randomUUID().toString())}
     val scope=rememberCoroutineScope()
     val builtInProviders = listOf("openai", "anthropic", "google", "deepseek")
@@ -499,6 +720,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             selections.put(providerId, if (modelName.isBlank()) "" else "$providerId:$modelName")
             settings.put("modelIdsByProvider", selections)
         }
+        settingsSaved = false
         provider = if (id.startsWith("custom:")) "custom" else id
         customId = if (provider == "custom") id.removePrefix("custom:") else ""
         modelName = (storedModelId ?: selections.optString(id, recommendedModels.rows(provider).firstOrNull()?.optString("modelId").orEmpty())).removePrefix("$id:")
@@ -559,6 +781,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
         }
     }
     if (provider == "custom" && selectedCustom != null) {
+        Text("EzBoss forwards your temporary key, prompt, and relevant inventory to the provider.")
         TextButton(enabled = canEdit, onClick = {
             settings = JSONObject(settings.toString())
                 .put("customProviders", JSONArray(customProviders.filter { it.optString("id") != customId }))
@@ -575,8 +798,8 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             val endpoint = newProviderEndpoint.trim()
             val uri = runCatching { java.net.URI(endpoint) }.getOrNull()
             if (name.isEmpty() || name.length > 200 || endpoint.length > 2000 || customProviders.size >= 50 ||
-                uri?.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
-                message = "Enter a provider name and an HTTPS URL without credentials, a query, or a fragment."
+                uri?.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null || uri.port !in listOf(-1, 443) || uri.query != null || uri.fragment != null) {
+                message = "Enter a provider name and an HTTPS URL on port 443 without credentials, a query, or a fragment."
             } else {
                 val id = UUID.randomUUID().toString()
                 val definition = JSONObject().put("id", id).put("label", name).put("baseUrl", endpoint)
@@ -594,7 +817,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     if (modelOptions.isNotEmpty()) {
         TextButton(enabled = canEdit, onClick = { showModels = !showModels }) { Text("Models") }
         if (showModels) modelOptions.forEach { entry ->
-            TextButton(enabled = canEdit, onClick = { modelName = rawModel(entry); showModels = false }) {
+            TextButton(enabled = canEdit, onClick = { modelName = rawModel(entry); settingsSaved = false; showModels = false }) {
                 Text(entry.optString("name", rawModel(entry)))
             }
         }
@@ -605,9 +828,10 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             settings = JSONObject(settings.toString())
                 .put("customModels", JSONArray(customModels.filterNot { it.optString("id") in removed }))
             modelName = ""
+            settingsSaved = false
         }) { Text("Remove Model") }
     }
-    OutlinedTextField(modelName, { modelName = it }, label = { Text("Model ID") }, enabled = canEdit)
+    OutlinedTextField(modelName, { modelName = it; settingsSaved = false }, label = { Text("Model ID") }, enabled = canEdit)
     if (showAddModel) {
         OutlinedTextField(newModelName, { newModelName = it }, label = { Text("Model display name") }, enabled = canEdit)
         Button(enabled = canEdit && modelName.isNotBlank(), onClick = {
@@ -621,6 +845,7 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
                 if (provider == "custom") entry.put("customProviderId", customId)
                 settings = JSONObject(settings.toString()).put("customModels", JSONArray(customModels + entry))
                 modelName = raw
+                settingsSaved = false
                 newModelName = ""
                 showAddModel = false
                 message = null
@@ -629,9 +854,9 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
     } else {
         TextButton(enabled = canEdit, onClick = { showAddModel = true }) { Text("Add Model") }
     }
-    OutlinedTextField(key, { key = it }, label = { Text("Temporary provider key") },
+    OutlinedTextField(key, { key = it; settingsSaved = false }, label = { Text("Temporary provider key") },
         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), enabled = canEdit)
-    Button(enabled = ready && !busy && modelName.trim().length <= 200 && providerId.length + modelName.trim().length < 300, onClick = { scope.launch {
+    Button(enabled = ready && !busy && !settingsSaved && modelName.trim().length <= 200 && providerId.length + modelName.trim().length < 300, onClick = { scope.launch {
         busy = true
         try {
             val raw = modelName.trim()
@@ -646,54 +871,76 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
             version = saved.getInt("version")
             settings = updated
             modelName = raw
+            settingsSaved = true
             message = "AI settings saved."
         } catch (e: Exception) {
             message = "Settings could not be saved. Reopen AI collections if they changed elsewhere."
         } finally {
             busy = false
         }
-    } }) { Text("Save Settings") }
-    OutlinedTextField(prompt,{prompt=it},label={Text(if (collectionId == null) "Describe the collection you need" else "Describe what to add")},enabled=!busy&&!appendUnconfirmed)
-    Button(enabled=(ready||canUseSessionSettings)&&!busy&&!appendUnconfirmed&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
+    } }) { Text(if (settingsSaved) "Saved" else "Save Settings") }
+    OutlinedTextField(prompt,{prompt=it},label={Text(if (collectionId == null) "Describe the collection you need" else "Describe what to add")},enabled=!busy&&!saveUnconfirmed)
+    Button(enabled=(ready||canUseSessionSettings)&&!busy&&!saveUnconfirmed&&key.isNotBlank()&&modelName.isNotBlank()&&modelName.trim().length<=200&&prompt.isNotBlank(),onClick={scope.launch{
         busy=true;message=null
         try{
-            val result = if (provider == "custom") {
-                val query = collectionId?.let { "?collectionId=$it" }.orEmpty()
-                val inventory = model.operation("native-collection-ai/inventory$query") as JSONObject
-                model.customCollection(customEndpoint, key, modelName, prompt, inventory)
-            } else {
-                val body = JSONObject().put("provider", provider).put("model", modelName).put("prompt", prompt)
-                if (collectionId != null) body.put("collectionId", collectionId)
-                model.operation("native-collection-ai/generate", "POST", body, key) as JSONObject
-            }
-            proposal=result.getJSONObject("collection");preview=result.rows("preview");requestId=UUID.randomUUID().toString()
+            val body = JSONObject().put("provider", provider).put("model", modelName).put("prompt", prompt)
+            if (provider == "custom") body.put("baseUrl", customEndpoint)
+            if (collectionId != null) body.put("collectionId", collectionId)
+            val result = model.operation("native-collection-ai/generate", "POST", body, key) as JSONObject
+            proposal=result.getJSONObject("collection");preview=result.rows("preview");removed=emptyList();previewExpanded=true;requestId=UUID.randomUUID().toString()
         }catch(e:Exception){message="Generation did not complete. Your prompt and previous review are preserved. Check provider/model and retry."}finally{busy=false}
     }}){Text("Generate suggestions")}
     if(busy)EzBossLoadingIndicator()
     proposal?.let { collection ->
-        Text("Review collection",style=MaterialTheme.typography.titleMedium)
-        if (collectionId == null) {
-            OutlinedTextField(collection.optString("name"),{proposal=JSONObject(collection.toString()).put("name",it)},label={Text("Name")},enabled=!busy)
-            OutlinedTextField(collection.optString("description"),{proposal=JSONObject(collection.toString()).put("description",it)},label={Text("Description")},enabled=!busy)
+        TextButton(onClick = { previewExpanded = !previewExpanded }) {
+            Column {
+                Text("Collection Preview", style = MaterialTheme.typography.labelMedium)
+                Text(if (collectionId == null) collection.optString("name") else collectionName, style = MaterialTheme.typography.titleMedium)
+                val count = preview.size
+                val unit = if (count == 1) "item" else "items"
+                Text("$count $unit · ${if (previewExpanded) "Hide details" else "Show details"}")
+            }
         }
-        if (collectionId != null && preview.isEmpty()) Text("No new inventory items to add. Try a different prompt.")
-        preview.forEachIndexed { index, item ->
-            Row {
-                Text(item.optString("name") + " × " + item.optString("quantity"), modifier = Modifier.weight(1f))
-                if (collectionId != null) {
-                    TextButton(enabled = !busy && !appendUnconfirmed, onClick = {
-                        val items = collection.rows("items").filterIndexed { position, _ -> position != index }
-                        proposal = JSONObject(collection.toString()).put("items", JSONArray(items))
-                        preview = preview.filterIndexed { position, _ -> position != index }
-                        requestId = UUID.randomUUID().toString()
-                    }) { Text("Remove") }
+        if (previewExpanded) {
+            if (collectionId == null) {
+                OutlinedTextField(collection.optString("name"),{proposal=JSONObject(collection.toString()).put("name",it)},label={Text("Name")},enabled=!busy&&!saveUnconfirmed)
+                OutlinedTextField(collection.optString("description"),{proposal=JSONObject(collection.toString()).put("description",it)},label={Text("Description")},enabled=!busy&&!saveUnconfirmed)
+            }
+            if (preview.isEmpty()) {
+                Text(if (collectionId == null) "No matching inventory items were selected." else "No new inventory items to add. Try a different prompt.")
+            }
+            listOf("Products", "Labor", "Tools", "Equipment").forEach { label ->
+                val rows = preview.withIndex().filter { it.value.optString("contentType") == label.lowercase() }
+                if (rows.isNotEmpty()) {
+                    Text("$label (${rows.size})", style = MaterialTheme.typography.labelMedium)
+                    rows.forEach { (index, item) ->
+                        Row {
+                            Text(item.optString("name") + " × " + item.optString("quantity"), modifier = Modifier.weight(1f))
+                            TextButton(enabled = !busy && !saveUnconfirmed, onClick = {
+                                val items = collection.rows("items").toMutableList()
+                                removed = removed + Triple(index, items.removeAt(index), item)
+                                proposal = JSONObject(collection.toString()).put("items", JSONArray(items))
+                                preview = preview.filterIndexed { position, _ -> position != index }
+                                requestId = UUID.randomUUID().toString()
+                            }) { Text("Remove") }
+                        }
+                    }
                 }
             }
+        }
+        if (removed.isNotEmpty()) {
+            TextButton(enabled = !busy && !saveUnconfirmed, onClick = {
+                val (index, item, row) = removed.last()
+                val items = collection.rows("items").toMutableList().apply { add(index, item) }
+                proposal = JSONObject(collection.toString()).put("items", JSONArray(items))
+                preview = preview.toMutableList().apply { add(index, row) }
+                removed = removed.dropLast(1)
+            }) { Text("Undo removal") }
         }
         if (collectionId != null) {
             Button(enabled = !busy && preview.isNotEmpty(), onClick = { scope.launch {
                 busy = true
-                appendUnconfirmed = true
+                saveUnconfirmed = true
                 try {
                     val body = JSONObject().put("requestId", requestId).put("collectionId", collectionId)
                         .put("items", collection.getJSONArray("items"))
@@ -703,16 +950,17 @@ fun ProjectWorkOrderDetailScreen(model: AuthViewModel, id: String, onBack: () ->
                     throw e
                 } catch (e: Exception) {
                     if (e is ApiException && e.statusCode == 409) {
-                        appendUnconfirmed = false
+                        saveUnconfirmed = false
                         message = "The additions could not be saved. Generate fresh suggestions and try again."
                     } else {
                         message = "Save was not confirmed. Retry adding the same items."
                     }
                 } finally { busy = false }
-            } }) { Text(if (appendUnconfirmed) "Retry adding items" else "Add to Collection") }
-        } else Button(enabled=!busy,onClick={scope.launch{
+            } }) { Text(if (saveUnconfirmed) "Retry adding items" else "Add to Collection") }
+        } else Button(enabled=!busy && collection.optString("name").isNotBlank(),onClick={scope.launch{
             busy=true
-            try{model.operation("native-collection-ai/save","POST",JSONObject().put("requestId",requestId).put("collection",collection));proposal=null;preview=emptyList();message="Collection saved. Open Collections to edit quantities or import into a draft."}catch(e:Exception){message="Save not confirmed. Review preserved; retry uses the same save request."}finally{busy=false}
-        }}){Text("Save reviewed collection")}
+            saveUnconfirmed=true
+            try{model.operation("native-collection-ai/save","POST",JSONObject().put("requestId",requestId).put("collection",collection));proposal=null;preview=emptyList();removed=emptyList();saveUnconfirmed=false;message="Collection saved. Open Collections to edit quantities or import into a draft."}catch(e:Exception){message="Save not confirmed. Review preserved; retry uses the same save request."}finally{busy=false}
+        }}){Text(if (saveUnconfirmed) "Retry saving collection" else "Save reviewed collection")}
     }
 }

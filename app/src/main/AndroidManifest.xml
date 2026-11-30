@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Theme.EzBoss" android:label="${appLabel}" android:usesCleartextTraffic="false">
         <meta-data android:name="pro.ezboss.release.AUTH_PROVIDER" android:value="${authProvider}" />
         <meta-data android:name="pro.ezboss.release.AUTH_ORIGIN" android:value="${authOrigin}" />
