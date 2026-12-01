@@ -2,19 +2,32 @@ package pro.ezboss.mobile
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.LocalShipping
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.NumberFormat
 import java.util.Locale
@@ -51,11 +64,51 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
     var revision by remember(projectId) { mutableIntStateOf(0) }
     var result by remember(projectId) { mutableStateOf<JSONObject?>(null) }
     var error by remember(projectId) { mutableStateOf<String?>(null) }
+    var canOrder by remember(projectId) { mutableStateOf(false) }
+    var showCatalog by rememberSaveable(projectId) { mutableStateOf(false) }
+    var draftId by rememberSaveable(projectId) { mutableStateOf<String?>(null) }
+    var orderBusy by remember(projectId) { mutableStateOf(false) }
+    var orderError by remember(projectId) { mutableStateOf<String?>(null) }
+    var toast by remember(projectId) { mutableStateOf<String?>(null) }
+    var toastRevision by remember(projectId) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(toastRevision) {
+        if (toast != null) {
+            delay(1500)
+            toast = null
+        }
+    }
+    var picker by remember(projectId) { mutableStateOf<String?>(null) }
+    val pendingRequests = remember(projectId) { mutableMapOf<String, String>() }
+    suspend fun addInventory(lines: JSONArray) {
+        val quantities = sortedMapOf<Int, Long>()
+        for (index in 0 until lines.length()) {
+            val line = lines.getJSONObject(index)
+            val id = line.getInt("productId")
+            val cents = kotlin.math.round(line.getDouble("quantity") * 100).toLong()
+            quantities[id] = (quantities[id] ?: 0) + cents
+        }
+        val items = JSONArray(quantities.map { (id, cents) ->
+            JSONObject().put("productId", id).put("quantity", cents / 100.0)
+        })
+        val key = items.toString()
+        val requestId = pendingRequests.getOrPut(key) { UUID.randomUUID().toString() }
+        model.operation("$projectPath/inventory/assignments", "POST",
+            JSONObject().put("requestId", requestId).put("items", items))
+        pendingRequests.remove(key)
+        showCatalog = false
+        picker = null
+        search = ""
+        page = 1
+        revision += 1
+    }
     var editor by remember(projectId) { mutableStateOf<StockEdit?>(null) }
 
     val query = Uri.Builder()
     val path = if (tab == ProjectStockTab.Inventory) {
         query.appendQueryParameter("search", search).appendQueryParameter("page", page.toString())
+            .appendQueryParameter("assignedOnly", (!showCatalog).toString())
+            .appendQueryParameter("grouped", "true")
         "$projectPath/inventory"
     } else {
         query.appendQueryParameter("projectId", projectId).appendQueryParameter("limit", "25")
@@ -68,7 +121,9 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
         result = null
         error = null
         try {
-            result = model.operation(request) as JSONObject
+            val loaded = model.operation(request) as JSONObject
+            if (tab == ProjectStockTab.Inventory) canOrder = loaded.optBoolean("canOrder")
+            result = loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -79,6 +134,37 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
         tab = section
         page = 1
         filter = orderId
+    }
+    fun addToOrder(row: JSONObject) {
+        if (orderBusy) return
+        orderBusy = true
+        orderError = null
+        val currentDraft = draftId
+        val type = row.getString("itemType")
+        val id = row.getInt("id")
+        val key = "order:$currentDraft:$type:$id"
+        val requestId = pendingRequests.getOrPut(key) { UUID.randomUUID().toString() }
+        val body = JSONObject().put("requestId", requestId).put("productId", id)
+            .put("itemType", type).put("orderId", currentDraft).put("quantity", 1)
+            .put("vendor", "").put("expectedDeliveryDate", JSONObject.NULL)
+        scope.launch {
+            try {
+                val order = model.operation("$projectPath/inventory/orders", "POST", body) as JSONObject
+                pendingRequests.remove(key)
+                val newDraft = order.getString("id")
+                draftId = newDraft
+                openSection(ProjectStockTab.Purchasing, newDraft)
+                revision += 1
+                toast = "${row.getString("name")} added to purchase order"
+                toastRevision += 1
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                orderError = e.message ?: "The item could not be added."
+            } finally {
+                orderBusy = false
+            }
+        }
     }
     val canManage = !archived && result?.optBoolean("canManage") == true
     selected?.let { id ->
@@ -95,52 +181,66 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
     val rows = data?.stockRows(if (inventory) "items" else "purchaseOrders").orEmpty()
     val hasMore = if (inventory) data?.optBoolean("hasMore") == true
         else page * 25 < (data?.optJSONObject("pagination")?.optInt("total") ?: 0)
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Text(if (tab == ProjectStockTab.Shipping) tab.title else "Inventory & Purchasing",
-                style = MaterialTheme.typography.headlineSmall)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProjectStockTab.entries.forEach { section ->
-                    FilterChip(selected = tab == section, onClick = { openSection(section) }, label = { Text(section.title) })
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(if (tab == ProjectStockTab.Shipping) tab.title else "Inventory & Purchasing",
+                    style = MaterialTheme.typography.headlineSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProjectStockTab.entries.forEach { section ->
+                        FilterChip(selected = tab == section, onClick = { openSection(section) }, label = { Text(section.title) })
+                    }
                 }
-            }
-            if (inventory) OutlinedTextField(search, { search = it; page = 1 },
-                label = { Text("Search name or SKU") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            else if (filter != null) TextButton(onClick = { openSection(tab) }) { Text("Show all purchase orders") }
-            error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = { revision += 1 }) { Text("Retry") }
-            }
-            if (error == null && data == null) EzBossLoadingIndicator()
-            if (data != null && rows.isEmpty()) Text(if (inventory) "No products found." else "No linked purchase orders.")
-        }
-        items(rows, key = { it.getString("id") }) { row ->
-            ElevatedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (inventory) {
-                        Text(row.getString("name"), style = MaterialTheme.typography.titleMedium)
-                        val descriptor = listOf(row.stockText("sku"), row.stockText("unit")).filter { it.isNotEmpty() }.joinToString(" · ")
-                        if (descriptor.isNotEmpty()) Text(descriptor)
-                        Text("${row.stockText("available")} available · ${row.stockText("assignedQuantity")} assigned to this project")
-                        val orders = row.stockRows("orders")
-                        orders.forEach { order ->
-                            TextButton(onClick = { openSection(ProjectStockTab.Purchasing, order.getString("id")) }) {
-                                Text("${order.getString("poNumber")} · ${order.getString("status").replace('_', ' ')}")
+                if (inventory) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (showCatalog) "Inventory catalog" else "Inventory", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (!showCatalog && !archived && data?.optBoolean("canAssign") == true) {
+                            TextButton(onClick = { picker = "inventory" }) { Text("Add Items") }
+                            if (data.optBoolean("canImport")) {
+                                TextButton(onClick = { picker = "collection" }) { Text("Import Collection") }
                             }
                         }
-                        if (!archived && data?.optBoolean("canAssign") == true &&
-                            (row.optDouble("available", 0.0) > 0 || row.optDouble("assignedQuantity", 0.0) > 0)) {
-                            TextButton(onClick = { editor = StockEdit(row, ProjectStockEdit.Assignment) }) { Text("Edit assignment") }
+                    }
+                    if (canOrder && !archived) {
+                        TextButton(onClick = { showCatalog = !showCatalog; search = ""; page = 1 }) {
+                            Text(if (showCatalog) "Show project inventory" else "Browse inventory for purchasing")
                         }
-                        if (!archived && data?.optBoolean("canOrder") == true) {
-                            TextButton(onClick = { editor = StockEdit(row, ProjectStockEdit.Order) }) {
-                                Text(if (orders.isEmpty()) "Create purchase order" else "Create additional order")
-                            }
-                        }
-                    } else {
+                    }
+                    OutlinedTextField(search, { search = it; page = 1 },
+                        label = { Text("Search name or SKU") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                else {
+                    if (filter != null) TextButton(onClick = { draftId = null; openSection(tab) }) { Text("Show all purchase orders") }
+                }
+                orderError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { revision += 1 }) { Text("Retry") }
+                }
+                if (error == null && data == null) EzBossLoadingIndicator()
+                if (data != null && rows.isEmpty()) Text(when {
+                    !inventory -> "No linked purchase orders."
+                    search.isNotEmpty() || showCatalog -> "No matching inventory items."
+                    else -> """There are no items in this project's inventory, select "Add Items" or "Import Collection" to add some."""
+                })
+            }
+            if (inventory && data != null) item {
+                ProjectStockTable(
+                    rows = rows,
+                    canAssign = !archived && data.optBoolean("canAssign"),
+                    canOrder = !archived && canOrder,
+                    orderBusy = orderBusy,
+                    onAssign = { editor = StockEdit(it, ProjectStockEdit.Assignment) },
+                    onOrder = ::addToOrder,
+                    onViewOrder = { openSection(ProjectStockTab.Purchasing, it) },
+                )
+            }
+            if (!inventory) items(rows, key = { it.getString("id") }) { row ->
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(row.getString("poNumber"), style = MaterialTheme.typography.titleMedium)
                         Text(row.stockText("status").replace('_', ' ').replaceFirstChar { it.uppercase() })
                         StockDetail("Supplier", row.stockText("vendor"))
@@ -162,18 +262,36 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
                             }
                             TextButton(onClick = { openSection(ProjectStockTab.Purchasing, row.getString("id")) }) { Text("View in Purchasing") }
                         } else {
+                            if (filter != null) row.stockRows("lineItems").forEach { line ->
+                                Text("${line.stockText("nameSnapshot")} × ${line.stockText("quantity")}")
+                            }
                             TextButton(onClick = { selected = row.getString("id") }) { Text("Manage purchase order") }
                             TextButton(onClick = { openSection(ProjectStockTab.Shipping, row.getString("id")) }) { Text("Shipping & Receiving") }
                         }
                     }
                 }
             }
+            if (data != null && (page > 1 || hasMore)) item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TextButton(onClick = { page -= 1 }, enabled = page > 1) { Text("Previous") }
+                    Text("Page $page", Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+                    TextButton(onClick = { page += 1 }, enabled = hasMore) { Text("Next") }
+                }
+            }
         }
-        if (data != null && (page > 1 || hasMore)) item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = { page -= 1 }, enabled = page > 1) { Text("Previous") }
-                Text("Page $page", Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
-                TextButton(onClick = { page += 1 }, enabled = hasMore) { Text("Next") }
+        toast?.let { message ->
+            Snackbar(Modifier.align(Alignment.BottomCenter).padding(16.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }) { Text(message) }
+        }
+    }
+    if (picker != null) {
+        Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+            Surface(shape = MaterialTheme.shapes.large) {
+                if (picker == "collection") {
+                    CollectionImportPicker(model, { picker = null }, productsOnly = true, add = ::addInventory)
+                } else {
+                    ProjectInventoryPicker(model, "$projectPath/inventory", { picker = null }, ::addInventory)
+                }
             }
         }
     }
@@ -183,6 +301,182 @@ internal fun ProjectInventoryScreen(model: AuthViewModel, projectId: String, arc
             if (entry.mode == ProjectStockEdit.Assignment) page = 1
             revision += 1
         }
+    }
+}
+
+@Composable
+private fun ProjectStockTable(
+    rows: List<JSONObject>,
+    canAssign: Boolean,
+    canOrder: Boolean,
+    orderBusy: Boolean,
+    onAssign: (JSONObject) -> Unit,
+    onOrder: (JSONObject) -> Unit,
+    onViewOrder: (String) -> Unit,
+) {
+    val groups = listOf(
+        Triple("product", "Products", Color(0xFFF59E0B)),
+        Triple("labor", "Labor", Color(0xFF3B82F6)),
+        Triple("tool", "Tools", Color(0xFF10B981)),
+        Triple("equipment", "Equipment", Color(0xFF8B5CF6)),
+        Triple("estimate-only", "Other estimate items", Color.Gray),
+    )
+    val money = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    Column(Modifier.horizontalScroll(rememberScrollState()).width(390.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("Title" to 124, "Price" to 78, "Available" to 70, "Assigned" to 70).forEach { (label, width) ->
+                Text(label, Modifier.width(width.dp).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        groups.filter { (type) -> type != "estimate-only" || rows.any { it.stockText("itemType") == type } }
+            .forEach { (type, label, tint) ->
+            Text(label, Modifier.fillMaxWidth().background(tint.copy(alpha = 0.12f)).padding(8.dp),
+                style = MaterialTheme.typography.labelLarge)
+            rows.filter { it.stockText("itemType") == type }.forEach { row ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.width(124.dp).padding(4.dp)) {
+                        Text(row.stockText("name"), style = MaterialTheme.typography.bodyMedium)
+                        row.stockText("estimatedQuantity").takeIf { it.isNotEmpty() }?.let { quantity ->
+                            Text("Estimated: $quantity", style = MaterialTheme.typography.bodySmall)
+                        }
+                        row.stockText("sku").takeIf { it.isNotEmpty() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall)
+                        }
+                        row.stockRows("orders").forEach { order ->
+                            TextButton(onClick = { onViewOrder(order.getString("id")) },
+                                contentPadding = PaddingValues(0.dp)) { Text(order.stockText("poNumber")) }
+                        }
+                    }
+                    Text(row.stockText("price").toDoubleOrNull()?.let { money.format(it) } ?: "—",
+                        Modifier.width(78.dp).padding(4.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(row.stockText("available").ifEmpty { "—" }, Modifier.width(70.dp).padding(4.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                    if (type == "product" && canAssign &&
+                        (row.optDouble("available", 0.0) > 0 || row.optDouble("assignedQuantity", 0.0) > 0)) {
+                        TextButton(onClick = { onAssign(row) }, modifier = Modifier.width(70.dp)) {
+                            Text(row.stockText("assignedQuantity"))
+                        }
+                    } else {
+                        Text(row.stockText("assignedQuantity").ifEmpty { "—" }, Modifier.width(70.dp).padding(4.dp),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (canOrder && (type == "product" || type == "tool" || type == "equipment")) {
+                        IconButton(onClick = { onOrder(row) }, enabled = !orderBusy) {
+                            Icon(Icons.Outlined.LocalShipping, contentDescription = "Add ${row.stockText("name")} to purchase order")
+                        }
+                    }
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectInventoryPicker(
+    model: AuthViewModel, path: String, close: () -> Unit, add: suspend (JSONArray) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var page by remember { mutableIntStateOf(1) }
+    var result by remember { mutableStateOf<JSONObject?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val quantities = remember { mutableStateMapOf<Int, String>() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(search, page) {
+        loading = true
+        error = null
+        try {
+            val query = Uri.Builder().appendQueryParameter("search", search)
+                .appendQueryParameter("page", page.toString()).build()
+            result = model.operation(path + query.toString()) as JSONObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            result = null
+            error = e.message ?: "Could not load inventory."
+        } finally {
+            loading = false
+        }
+    }
+    val rows = result?.stockRows("items").orEmpty().filter { it.optDouble("available", 0.0) > 0 }
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text("Add From Inventory", style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = close, enabled = !busy) { Text("Cancel") }
+            OutlinedTextField(search, { search = it; page = 1 }, label = { Text("Search name or SKU") },
+                singleLine = true, enabled = !busy)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (loading || busy) EzBossLoadingIndicator()
+            if (!loading && error == null && rows.isEmpty()) {
+                Text("No products with available stock found on this page.")
+            }
+        }
+        if (!loading) items(rows, key = { it.getInt("id") }) { row ->
+            val id = row.getInt("id")
+            Text(row.getString("name"), style = MaterialTheme.typography.titleMedium)
+            Text("${row.stockText("available")} available")
+            OutlinedTextField(quantities[id].orEmpty(), {
+                if (it.isEmpty()) quantities.remove(id) else quantities[id] = it
+            }, label = { Text("Quantity to add") }, singleLine = true, enabled = !busy)
+        }
+        item {
+            val more = result?.optBoolean("hasMore") == true
+            if (page > 1 || more) Row {
+                TextButton(onClick = { page -= 1 }, enabled = page > 1 && !loading && !busy) { Text("Previous") }
+                TextButton(onClick = { page += 1 }, enabled = more && !loading && !busy) { Text("Next") }
+            }
+            Button(enabled = quantities.isNotEmpty() && !busy, onClick = {
+                val lines = JSONArray()
+                for ((id, text) in quantities) {
+                    val quantity = text.toDoubleOrNull()
+                    if (quantity == null || !quantity.isFinite() || quantity <= 0 ||
+                        kotlin.math.abs(quantity * 100 - kotlin.math.round(quantity * 100)) >= 0.002) {
+                        error = "Enter a positive quantity with up to two decimal places for each product."
+                        return@Button
+                    }
+                    lines.put(JSONObject().put("productId", id).put("quantity", quantity))
+                }
+                busy = true
+                error = null
+                scope.launch {
+                    try { add(lines) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not add inventory." }
+                    finally { busy = false }
+                }
+            }) { Text("Add Items") }
+        }
+    }
+}
+
+@Composable
+private fun ProjectShippingStatusRow(order: JSONObject) {
+    var showsStatus by remember { mutableStateOf(false) }
+    val status = when (order.stockText("status")) {
+        "draft" -> "Not ordered"
+        "shipped" -> "Shipped"
+        "received" -> "Delivered"
+        "cancelled" -> "Cancelled"
+        else -> "Ordered"
+    }
+    TextButton(onClick = { showsStatus = true }, modifier = Modifier.fillMaxWidth()) {
+        Text(order.getString("poNumber"), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Text(status)
+    }
+    if (showsStatus) {
+        AlertDialog(
+            onDismissRequest = { showsStatus = false },
+            title = { Text("Status") },
+            text = { Text(status) },
+            confirmButton = { TextButton(onClick = { showsStatus = false }) { Text("Close") } },
+        )
     }
 }
 

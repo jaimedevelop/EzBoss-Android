@@ -1,5 +1,32 @@
 # EzBoss Android State
 
+## Inspection outcomes and punch-list checklist (December 1, 2026)
+
+- `ProjectInspections.kt` pairs Inspection Name and Inspector Name, requires Location, and saves the inspection reason, required items, and Note. Outcomes show Passed in green, Need Work in yellow, and Failed in red with a required failure reason. Inspections awaiting an outcome show Pending.
+- The project and inspection punch lists collect Name, Location, and Reason. Saved items use a checkbox to complete or reopen them. Existing text-only items and update notes still display.
+- The shared API requires migration `136_inspection_outcomes_and_punch_details.sql`. No Android configuration changes.
+- Android debug Kotlin compilation, JVM tests, and the shared PostgreSQL regression passed. Native touch interaction remains unverified. No emulator was started.
+
+## Linked estimate inventory (December 1, 2026)
+
+- `ProjectInventory.kt` shows estimated quantities from linked drafts and estimates alongside assigned stock. Catalog matches share one row, and lines without a catalog match appear under Other estimate items. The shared API reads current estimate lines on load. No new migration or Android configuration changes.
+- Android debug Kotlin compilation, JVM tests, and shared PostgreSQL regressions passed. Native touch interaction remains unverified. No emulator was started.
+
+## Grouped project inventory and draft orders (December 1, 2026)
+
+- `ProjectInventory.kt` displays Products, Labor, Tools, and Equipment in a scrollable table. Browsing inventory shows the company catalog. The shipment button adds one unit of a product, tool, or equipment item to the active project draft, confirms the add, and opens the draft in Purchasing. No new database migration or Android configuration changes.
+- Debug Kotlin compilation and JVM tests passed. Native touch interaction remains unverified. No emulator was started.
+
+## Project inventory collection import (December 1, 2026)
+
+- Inventory & Purchasing lists assigned products and provides Add Items and Import Collection. `ProjectInventory.kt` opens the stock picker and reuses the estimate collection picker in `Operations.kt`. `data/ApiClient.kt` surfaces stock conflicts from the shared API. Imports add product quantities as a single assignment. The API requires migration `135_project_inventory_assignment_requests.sql`. No Android configuration changes.
+- Debug Kotlin compilation, JVM tests, and the shared PostgreSQL assignment regression passed. Native touch interaction remains unverified. No emulator was started.
+
+## Project shipping status preview (December 1, 2026)
+
+- Shipping & Receiving shows a status next to each purchase order. Tapping the order heading opens a status-only dialog in `ProjectInventory.kt`. Drafts show Not ordered, partially received orders show Ordered, and fully received orders show Delivered. Cancelled orders retain their label. The shared API has no Shipped state, so live orders cannot currently show Shipped. No configuration or migration changes.
+- Android debug Kotlin compilation and JVM test tasks passed. Native touch interaction remains unverified. No emulator was started.
+
 ## Project Team (November 29, 2026)
 
 - The project dashboard opens Team through `MainActivity.kt` and `ProjectTeam.kt`. Project editors can add an existing active employee by email or phone. Collapsed team rows expand into linked work orders, assigned tasks, and recent timecards with clock-in coordinates when available.

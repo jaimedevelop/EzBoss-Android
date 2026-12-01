@@ -178,6 +178,9 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
     suspend fun estimatePage(customer: String, estimateState: String?, clientState: String?, offset: Int, projectId: String? = null) = authenticatedRequest {
         api.estimates(it, company(), customer, estimateState, clientState, offset, projectId = projectId)
     }
+    suspend fun availableProjectEstimates(projectId: String, offset: Int) = authenticatedRequest {
+        api.estimates(it, company(), "", null, null, offset, availableForProject = projectId)
+    }
     suspend fun deleteEstimate(id: String) = authenticatedRequest { token ->
         val membership = company()
         val path = "estimates/${android.net.Uri.encode(id)}"

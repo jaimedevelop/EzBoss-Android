@@ -554,7 +554,7 @@ private fun ClockInButton(enabled: Boolean, submit: (JSONObject) -> Unit) {
     }
 }
 
-@Composable internal fun CollectionImportPicker(model:AuthViewModel,close:()->Unit,add:(JSONArray)->Unit) {
+@Composable internal fun CollectionImportPicker(model:AuthViewModel,close:()->Unit,productsOnly:Boolean=false,add:suspend (JSONArray)->Unit) {
     var rows by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var preview by remember { mutableStateOf<JSONArray?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -563,17 +563,28 @@ private fun ClockInButton(enabled: Boolean, submit: (JSONObject) -> Unit) {
     val scope=rememberCoroutineScope()
     LaunchedEffect(reload){busy=true;try{rows=operationRows(model.operation("collections"));error=null}catch(e:Exception){error=e.message}finally{busy=false}}
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Text("Import collection",style=MaterialTheme.typography.titleLarge)
-        TextButton(onClick=close,enabled=!busy){Text("Back to draft")}
+        Text("Import Collection",style=MaterialTheme.typography.titleLarge)
+        TextButton(onClick=close,enabled=!busy){Text(if (productsOnly) "Cancel" else "Back to draft")}
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
         if(busy)EzBossLoadingIndicator()
         if(preview!=null){
             (0 until preview!!.length()).forEach { i -> val line=preview!!.getJSONObject(i);Text(line.optString("name")+" — "+line.optString("quantity")+" × "+line.optString("unitPrice")) }
-            Button(enabled=!busy&&preview!!.length()>0,onClick={add(preview!!)}){Text("Add reviewed lines to draft")}
+            if (productsOnly && preview!!.length() == 0) Text("This collection has no products to add.")
+            Button(enabled = !busy && preview!!.length() > 0, onClick = {
+                val lines = preview ?: return@Button
+                busy = true
+                error = null
+                scope.launch {
+                    try { add(lines) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not import collection." }
+                    finally { busy = false }
+                }
+            }) { Text(if (productsOnly) "Import Collection" else "Add reviewed lines to draft") }
             TextButton(onClick={preview=null}){Text("Choose another collection")}
         }else {
             TextButton(onClick={reload++},enabled=!busy){Text("Refresh / retry")}
-            rows.forEach { row -> TextButton(enabled=!busy,onClick={scope.launch{busy=true;error=null;try{preview=(model.operation("collections/${row.identifier()}/import-preview") as JSONObject).getJSONArray("lineItems")}catch(e:Exception){error=e.message}finally{busy=false}}}){Text(row.label())} }
+            rows.forEach { row -> TextButton(enabled=!busy,onClick={scope.launch{busy=true;error=null;try{preview=(model.operation("collections/${row.identifier()}/import-preview" + if (productsOnly) "?productsOnly=true" else "") as JSONObject).getJSONArray("lineItems")}catch(e:Exception){error=e.message}finally{busy=false}}}){Text(row.label())} }
         }
     }
 }

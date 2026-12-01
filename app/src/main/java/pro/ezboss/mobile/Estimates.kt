@@ -3,6 +3,9 @@ package pro.ezboss.mobile
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import pro.ezboss.mobile.ui.theme.*
@@ -103,6 +106,7 @@ private fun label(value: String) = value.split('-', '_').joinToString(" ") { it.
 
 @Composable fun EstimatesListScreen(model: AuthViewModel, initialFilter: String = "All", projectId: String? = null, canCreateProjectDraft: Boolean = false, canDeleteProjectDocuments: Boolean = false, onOpenProject: ((String) -> Unit)? = null, onOpen: (String) -> Unit) {
     var creating by rememberSaveable(projectId) { mutableStateOf(false) }
+    var pickingEstimate by rememberSaveable(projectId) { mutableStateOf(false) }
     if (creating) {
         DraftEditorScreen(model, null, onClose = { creating = false }, onSaved = { creating = false; onOpen(it) }, projectId = projectId)
         return
@@ -167,8 +171,22 @@ private fun label(value: String) = value.split('-', '_').joinToString(" ") { it.
             }
         }
         deleteError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
-        if (projectId == null || canCreateProjectDraft) {
+        if (projectId == null) {
             TextButton(onClick = { creating = true }) { Text("Create estimate draft") }
+        } else if (canCreateProjectDraft) {
+            Row {
+                TextButton(onClick = { creating = true }) { Text("New Estimate") }
+                TextButton(onClick = { pickingEstimate = true }) { Text("Add Existing Estimate") }
+            }
+            if (pickingEstimate) {
+                ExistingProjectEstimatePicker(model, projectId, onDismiss = { pickingEstimate = false }) {
+                    pickingEstimate = false
+                    search = ""
+                    estimateFilter = "All"
+                    clientFilter = "Any"
+                    criteriaChanged()
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(EzBossDesign.PagePadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -253,6 +271,94 @@ private fun label(value: String) = value.split('-', '_').joinToString(" ") { it.
 }
 
 @Composable private fun FilterChoice(text: String, selected: Boolean, onClick: () -> Unit) { Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) { RadioButton(selected, onClick); Text(text) } }
+
+@Composable
+private fun ExistingProjectEstimatePicker(model: AuthViewModel, projectId: String, onDismiss: () -> Unit, onAdded: () -> Unit) {
+    var rows by remember { mutableStateOf(emptyList<EstimateListItem>()) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var hasMore by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun load(reset: Boolean) {
+        loading = true
+        error = null
+        if (reset) {
+            rows = emptyList()
+            selected = null
+            hasMore = false
+        }
+        try {
+            val page = model.availableProjectEstimates(projectId, rows.size)
+            rows = rows + page.items
+            hasMore = page.canLoadMore
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message ?: "Could not load estimates."
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(projectId) { load(reset = true) }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Add Existing Estimate") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                items(rows) { row ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(selected == row.id, enabled = !saving && !loading, role = Role.RadioButton) {
+                            selected = row.id
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = selected == row.id, onClick = null)
+                        Column {
+                            Text(row.number)
+                            Text("${row.customer.ifBlank { "Customer" }} · ${row.estimateState.replaceFirstChar { it.uppercaseChar() }}")
+                        }
+                    }
+                }
+                if (loading) item { Text("Loading estimates…") }
+                error?.let { message ->
+                    item {
+                        Text(message, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { scope.launch { load(reset = true) } }, enabled = !saving && !loading) { Text("Refresh estimates") }
+                    }
+                }
+                if (!loading && error == null && rows.isEmpty()) item { Text("No available estimates for this project’s client.") }
+                if (hasMore && !loading) item {
+                    TextButton(onClick = { scope.launch { load(reset = false) } }, enabled = !saving) { Text("Load more") }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") } },
+        confirmButton = {
+            TextButton(enabled = selected != null && !saving && !loading, onClick = {
+                val id = selected ?: return@TextButton
+                saving = true
+                error = null
+                scope.launch {
+                    try {
+                        model.operation("estimates/$id", "PATCH", JSONObject().put("projectId", projectId).put("attachToProject", true))
+                        onAdded()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: "Could not add the estimate."
+                    } finally {
+                        saving = false
+                    }
+                }
+            }) { Text(if (saving) "Adding…" else "Add Estimate") }
+        },
+    )
+}
 
 @Composable private fun EstimateCard(item: EstimateListItem, onOpenProject: (() -> Unit)?, onDelete: (() -> Unit)?, onClick: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth(), shape = EzBossDesign.CardShape,

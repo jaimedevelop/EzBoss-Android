@@ -59,13 +59,14 @@ class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), priva
         http.newCall(request).execute().use { response -> if(!response.isSuccessful)throw ApiException(response.code,"Company setup was not confirmed. Retry account access before submitting again.") }
     }
 
-    suspend fun estimates(token: String, membership: String, customerName: String, estimateState: String?, clientState: String?, offset: Int, limit: Int = 25, projectId: String? = null): EstimatePage = withContext(Dispatchers.IO) {
+    suspend fun estimates(token: String, membership: String, customerName: String, estimateState: String?, clientState: String?, offset: Int, limit: Int = 25, projectId: String? = null, availableForProject: String? = null): EstimatePage = withContext(Dispatchers.IO) {
         val query = buildList {
             add("limit=$limit"); add("offset=$offset")
             if (customerName.isNotBlank()) add("customerName=${encode(customerName.trim())}")
             estimateState?.let { add("estimateState=${encode(it)}") }
             clientState?.let { add("clientState=${encode(it)}") }
             projectId?.let { add("projectId=${encode(it)}") }
+            availableForProject?.let { add("availableForProject=${encode(it)}"); add("summary=true") }
         }.joinToString("&")
         val rows = get("$baseUrl/estimates?$query", token, membership) as? JSONArray ?: throw IOException("Unexpected estimates response")
         EstimatePage((0 until rows.length()).map { mapEstimateListItem(rows.getJSONObject(it)) }, rows.length() == limit)
@@ -149,9 +150,10 @@ class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), priva
                 val storeUrl = url?.takeIf { it.scheme == "https" && it.host == "www.homedepot.com" }?.toString()
                 throw ApiException(response.code, details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Home Depot search failed.", storeUrl)
             }
-            if (response.code in listOf(400, 404, 409) && method == "POST" && path.startsWith("projects/") && path.endsWith("/team")) {
+            if (response.code in listOf(400, 404, 409) && method == "POST" && path.startsWith("projects/") &&
+                (path.endsWith("/team") || path.endsWith("/inventory/assignments"))) {
                 val details = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
-                throw ApiException(response.code, details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not add the team member.")
+                throw ApiException(response.code, details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not save the project changes.")
             }
             if (!response.isSuccessful) throw ApiException(response.code, when(response.code) {
                 409 -> if (method == "DELETE" && path.startsWith("inventory/")) "The item is linked to records that require it."
