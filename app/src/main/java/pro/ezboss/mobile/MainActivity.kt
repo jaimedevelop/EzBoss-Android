@@ -248,6 +248,9 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
         }
     }
 
+    suspend fun uploadProjectAttachment(path: String, name: String, bytes: ByteArray) =
+        authenticatedRequest { api.uploadProjectAttachment(it, company(), path, name, bytes) }
+
     suspend fun operation(path: String, method: String = "GET", body: org.json.JSONObject? = null, providerKey: String? = null) = authenticatedRequest { api.operation(it, company(), path, method, body, providerKey) }
     suspend fun customCollection(endpoint: String,key: String,model: String,prompt: String,inventory: org.json.JSONObject) = authenticatedRequest { api.customCollection(endpoint,key,model,prompt,inventory) }
     suspend fun taskPhoto(path: String, jpeg: ByteArray, requestId: String) = authenticatedRequest { api.taskPhoto(it, company(), path, jpeg, requestId) }
@@ -587,7 +590,7 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                 }
                 else if (destination.route in listOf("inventory", "collections", "work-orders", "purchasing")) OperationsScreen(model, destination.route, canOpen)
                 else if (destination.route in listOf("projects","finance")) BusinessRecordsScreen(model, destination.route, canWriteProjects, canDeleteProjects) { projectId, section, archived ->
-                    val query = if (archived && section in listOf("documents", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
+                    val query = if (archived && section in listOf("documents", "documentation", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
                     navController.navigate("projects/${android.net.Uri.encode(projectId)}/$section$query")
                 }
                 else if (destination.route == "people") PeopleSettingsScreen(model, false)
@@ -602,10 +605,14 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
                     model, "projects", canWriteProjects, canDeleteProjects,
                     initialProjectId = id, onBackFromProject = { navController.popBackStack() },
                 ) { projectId, section, archived ->
-                    val query = if (archived && section in listOf("documents", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
+                    val query = if (archived && section in listOf("documents", "documentation", "inspections", "team", "punch-list", "inventory-purchasing", "shipments")) "?archived=true" else ""
                     navController.navigate("projects/${android.net.Uri.encode(projectId)}/$section$query")
                 }
             }
+        }
+        composable("projects/{projectId}/financials") { entry ->
+            val id = entry.arguments?.getString("projectId").orEmpty()
+            if (id.isNotEmpty() && canOpen("projects")) ProjectFinancialsScreen(model, id)
         }
         composable("projects/{projectId}/documents?archived={archived}",
             arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
@@ -614,6 +621,12 @@ class AuthViewModel(private val auth: AuthRepository, private val api: ApiClient
             if (id.isNotEmpty() && canOpen("projects")) EstimatesListScreen(model, projectId = id, canCreateProjectDraft = canCreate, canDeleteProjectDocuments = canDeleteProjectDocuments) { documentId ->
                 navController.navigate("estimates/$documentId")
             }
+        }
+        composable("projects/{projectId}/documentation?archived={archived}",
+            arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->
+            val id = entry.arguments?.getString("projectId").orEmpty()
+            val canUpload = canWriteProjects && entry.arguments?.getBoolean("archived") != true
+            if (id.isNotEmpty() && canOpen("projects")) ProjectDocumentationScreen(model, id, canUpload)
         }
         composable("projects/{projectId}/team?archived={archived}",
             arguments = listOf(navArgument("archived") { type = NavType.BoolType; defaultValue = false })) { entry ->

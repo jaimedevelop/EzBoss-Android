@@ -1,5 +1,39 @@
 # EzBoss Android State
 
+## Project Financials (December 2, 2026)
+
+- The project dashboard opens `ProjectFinancials.kt` for estimated materials, known costs by category, priced purchase receipts, and daily labor from closed workdays with a clear linked-estimate rate. Missing costs stay unavailable. `MainActivity.kt` and `BusinessRecords.kt` wire project navigation.
+- The shared API requires project, estimate, and finance read permissions. Purchase and workday data respect their source permissions. No configuration or database migration changes.
+- Android debug Kotlin compilation and the shared PostgreSQL regression passed. Native interaction testing remains pending.
+
+## Project Documentation uploads (December 2, 2026)
+
+- The project dashboard opens `ProjectDocumentation.kt` for separate Documents and Files lists. Project editors can pick files up to 10 MB, and readers can download attachments from the selected project. Archived projects are read-only.
+- `MainActivity.kt`, `BusinessRecords.kt`, and `data/ApiClient.kt` connect the screen to project navigation and uploads. The API requires migration `140_project_attachments.sql`, private storage, and a configured ClamAV socket. Android needs no new configuration.
+- Debug Kotlin compilation and shared API regressions passed. The Android file picker and downloads still need device testing.
+
+## Inspection numbering (December 2, 2026)
+
+- `ProjectInspections.kt` fills a read-only Inspection Number when adding an inspection and displays the saved number when editing. Existing custom names still appear on saved cards.
+- Shared API migration `139_inspection_numbers.sql` backfills numbers per project. The API assigns the final number during creation. No Android configuration changes.
+- The shared PostgreSQL regression passed. Android compilation remains unverified because the sandbox blocked the Gradle cache lock and the elevated retry was declined. No emulator was started.
+
+## Project creation navigation (December 2, 2026)
+
+- `BusinessRecords.kt` shows an outlined **Back to Projects** button on every creation step. It exits to the Projects list, and the form's **Back** action still moves to the previous step. No configuration or migration changes.
+- Android compilation is unverified because the sandbox blocked access to the Gradle cache lock and the elevated retry was declined. No emulator was started.
+
+## Punch-list numbering and update notes (December 2, 2026)
+
+- `ProjectInspections.kt` displays numbered punch-list items and lets project update notes reference multiple items through a dropdown checklist. Saved notes display their creation date and time and the selected item numbers.
+- The shared API requires `138_punch_item_numbers.sql` to backfill and assign item numbers. No Android configuration changes.
+- Android compilation remains unverified. Gradle used Java 8, and the retry with Android Studio’s bundled JDK was declined.
+
+## Punch-list item cards (December 2, 2026)
+
+- `ProjectInspections.kt` uses the saved-item card layout for new project and inspection punch-list items, with inputs in the Name, Location, and Reason positions. Saved cards show bold Location and Reason labels with regular-weight values. No configuration or migration changes.
+- Android compilation and JVM tests remain unverified because Gradle could not access its cache lock and local socket in the sandbox. No emulator was started.
+
 ## Inspection outcomes and punch-list checklist (December 1, 2026)
 
 - `ProjectInspections.kt` pairs Inspection Name and Inspector Name, requires Location, and saves the inspection reason, required items, and Note. Outcomes show Passed in green, Need Work in yellow, and Failed in red with a required failure reason. Inspections awaiting an outcome show Pending.

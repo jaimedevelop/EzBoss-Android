@@ -185,6 +185,24 @@ class ApiClient(baseUrl: String, transport: OkHttpClient = OkHttpClient(), priva
         }
     }
 
+    suspend fun uploadProjectAttachment(token: String, membership: String, path: String, name: String, bytes: ByteArray): JSONObject =
+        withContext(Dispatchers.IO) {
+            requireSecureConfiguration(token)
+            val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+                .addFormDataPart("name", name)
+                .addFormDataPart("file", "upload", bytes.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            val request = Request.Builder().url("$baseUrl/$path").header("Authorization", "Bearer $token")
+                .header("X-Company-Membership-Id", membership).post(body).build()
+            http.newBuilder().callTimeout(60, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+                .newCall(request).execute().use { response ->
+                val details = response.body?.string()?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (!response.isSuccessful) throw ApiException(response.code,
+                    details?.optString("error")?.takeIf { it.isNotBlank() } ?: "Could not upload the attachment.")
+                details ?: throw IOException("Could not confirm the upload.")
+            }
+        }
+
     suspend fun taskPhoto(token: String, membership: String, path: String, jpeg: ByteArray, requestId: String): Unit = withContext(Dispatchers.IO) {
         requireSecureConfiguration(token)
         require(jpeg.isNotEmpty() && jpeg.size <= 5 * 1024 * 1024)

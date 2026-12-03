@@ -12,17 +12,27 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import pro.ezboss.mobile.ui.theme.WorkspaceRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.UUID
 
 private val inspectionStatuses = mapOf(
@@ -54,7 +64,7 @@ fun ProjectInspectionsScreen(
     var saving by remember(path) { mutableStateOf(false) }
     var requestId by rememberSaveable(path) { mutableStateOf<String?>(null) }
     var location by rememberSaveable(path) { mutableStateOf("") }
-    var inspectionName by rememberSaveable(path) { mutableStateOf("") }
+    var inspectionNumber by rememberSaveable(path) { mutableIntStateOf(0) }
     var inspectionReason by rememberSaveable(path) { mutableStateOf("") }
     var status by rememberSaveable(path) { mutableStateOf("") }
     var failureReason by rememberSaveable(path) { mutableStateOf("") }
@@ -64,7 +74,7 @@ fun ProjectInspectionsScreen(
     var date by rememberSaveable(path) { mutableStateOf("") }
     var requiredItems by rememberSaveable(path) { mutableStateOf("") }
     var editingId by rememberSaveable(path) { mutableStateOf<String?>(null) }
-    val validDraft = listOf(inspectionName, inspectorName, location).all { it.trim().length in 1..250 } &&
+    val validDraft = listOf(inspectorName, location).all { it.trim().length in 1..250 } &&
         listOf(notes, requiredItems, inspectionReason, failureReason).all { it.length <= 4000 } &&
         (status != "failed" || failureReason.isNotBlank())
 
@@ -98,7 +108,7 @@ fun ProjectInspectionsScreen(
                         requiredItems = ""
                         location = ""
                         inspectorName = ""
-                        inspectionName = ""
+                        inspectionNumber = rows.orEmpty().size + 1
                         inspectionReason = ""
                         status = ""
                         failureReason = ""
@@ -133,8 +143,8 @@ fun ProjectInspectionsScreen(
                             }) { Text("Date: $date") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(inspectionName, { inspectionName = it }, Modifier.weight(1f), enabled = !saving,
-                                label = { Text("Inspection Name") }, singleLine = true)
+                            OutlinedTextField("Inspection $inspectionNumber", {}, Modifier.weight(1f), readOnly = true,
+                                label = { Text("Inspection Number") }, singleLine = true)
                             OutlinedTextField(inspectorName, { inspectorName = it }, Modifier.weight(1f), enabled = !saving,
                                 label = { Text("Inspector Name") }, singleLine = true)
                         }
@@ -168,7 +178,7 @@ fun ProjectInspectionsScreen(
                                 val inspectionId = editingId
                                 val endpoint = if (inspectionId == null) path else "$path/${Uri.encode(inspectionId)}"
                                 val body = JSONObject().put("requiredItems", requiredItems).put("notes", notes)
-                                    .put("inspectionName", inspectionName).put("inspectorName", inspectorName)
+                                    .put("inspectorName", inspectorName)
                                     .put("location", location).put("inspectionReason", inspectionReason)
                                     .put("status", status).put("failureReason", failureReason)
                                 if (inspectionId == null) {
@@ -215,14 +225,9 @@ fun ProjectInspectionsScreen(
                     Column(Modifier.padding(16.dp)) {
                         val inspectionId = inspection.getString("id")
                         val scheduledDate = inspection.getString("scheduledDate")
-                        val previousInspection = when (inspection.optString("inspectionType")) {
-                            "previous" -> true
-                            "upcoming" -> false
-                            else -> scheduledDate < LocalDate.now().toString()
-                        }
                         val hasPunchList = inspection.optBoolean("hasPunchList")
                         Text(inspection.optString("inspectionName").ifBlank {
-                            if (previousInspection) "Previous Inspection" else "Upcoming Inspection"
+                            "Inspection ${inspection.getInt("inspectionNumber")}"
                         }, style = MaterialTheme.typography.titleMedium)
                         val outcome = inspection.optString("status")
                         val (background, foreground) = inspectionStatusColors(outcome)
@@ -250,7 +255,7 @@ fun ProjectInspectionsScreen(
                             TextButton(enabled = !saving, onClick = {
                                 editingId = inspectionId
                                 requestId = inspectionId
-                                inspectionName = inspection.optString("inspectionName")
+                                inspectionNumber = inspection.getInt("inspectionNumber")
                                 inspectorName = inspection.optString("inspectorName")
                                 inspectionReason = inspection.optString("inspectionReason")
                                 location = inspection.optString("location")
@@ -320,6 +325,8 @@ fun ProjectUpdateNotesScreen(
     var itemName by rememberSaveable(path) { mutableStateOf("") }
     var itemLocation by rememberSaveable(path) { mutableStateOf("") }
     var note by rememberSaveable(path) { mutableStateOf("") }
+    var selectedItemNumbers by rememberSaveable(path) { mutableStateOf(arrayListOf<Int>()) }
+    var itemMenuOpen by remember(path) { mutableStateOf(false) }
 
     LaunchedEffect(path, revision) {
         loadError = null
@@ -367,6 +374,7 @@ fun ProjectUpdateNotesScreen(
                             }) { Text("Add Punch-list Item") }
                             if (!inspectionPunchList) TextButton(enabled = !saving, onClick = {
                                 addingItem = false
+                                selectedItemNumbers = arrayListOf()
                                 requestId = UUID.randomUUID().toString()
                                 note = ""
                                 saveError = null
@@ -375,15 +383,56 @@ fun ProjectUpdateNotesScreen(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (addingItem) {
-                                OutlinedTextField(itemName, { itemName = it }, Modifier.fillMaxWidth(), enabled = !saving,
-                                    label = { Text("Name") }, singleLine = true)
-                                OutlinedTextField(itemLocation, { itemLocation = it }, Modifier.fillMaxWidth(), enabled = !saving,
-                                    label = { Text("Location") }, singleLine = true)
+                                PunchListEntryCard {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = false, onCheckedChange = null, enabled = false,
+                                            modifier = Modifier.size(48.dp))
+                                        OutlinedTextField(itemName, { itemName = it }, Modifier.weight(1f), enabled = !saving,
+                                            label = { Text("Name") }, singleLine = true)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Location:", fontWeight = FontWeight.Bold)
+                                        OutlinedTextField(itemLocation, { itemLocation = it },
+                                            Modifier.weight(1f).semantics { contentDescription = "Location" },
+                                            enabled = !saving, singleLine = true)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                        Text("Reason:", fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp))
+                                        OutlinedTextField(note, { note = it },
+                                            Modifier.weight(1f).semantics { contentDescription = "Reason" },
+                                            minLines = 3, maxLines = 8, enabled = !saving)
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = note, onValueChange = { note = it }, label = { Text("Update note") },
+                                    minLines = 3, maxLines = 8, enabled = !saving, modifier = Modifier.fillMaxWidth(),
+                                )
                             }
-                            OutlinedTextField(
-                                value = note, onValueChange = { note = it }, label = { Text(if (addingItem) "Reason" else "Update note") },
-                                minLines = 3, maxLines = 8, enabled = !saving, modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (punchList && !inspectionPunchList && !addingItem) {
+                                val numberedItems = notes.filter { it.has("itemNumber") }.sortedBy { it.getInt("itemNumber") }
+                                if (numberedItems.isNotEmpty()) Box {
+                                    OutlinedButton(enabled = !saving, onClick = { itemMenuOpen = true }) {
+                                        Text(if (selectedItemNumbers.isEmpty()) "Punch-list items"
+                                            else "Punch-list items (${selectedItemNumbers.size} selected)")
+                                    }
+                                    DropdownMenu(expanded = itemMenuOpen, onDismissRequest = { itemMenuOpen = false }) {
+                                        numberedItems.forEach { row ->
+                                            val number = row.getInt("itemNumber")
+                                            val selected = number in selectedItemNumbers
+                                            DropdownMenuItem(
+                                                text = { Text(punchItemTitle(row)) },
+                                                leadingIcon = { Checkbox(checked = selected, onCheckedChange = null) },
+                                                onClick = {
+                                                    selectedItemNumbers = ArrayList(if (selected) selectedItemNumbers - number
+                                                        else selectedItemNumbers + number)
+                                                },
+                                            )
+                                        }
+                                        DropdownMenuItem(text = { Text("Done") }, onClick = { itemMenuOpen = false })
+                                    }
+                                }
+                            }
                             saveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(enabled = !saving && note.isNotBlank() && note.length <= 4000 &&
@@ -393,6 +442,7 @@ fun ProjectUpdateNotesScreen(
                                     saveError = null
                                     val body = JSONObject().put("id", id).put("text", note)
                                     if (addingItem) body.put("kind", "item").put("name", itemName).put("location", itemLocation)
+                                    else if (punchList && !inspectionPunchList) body.put("punchItemNumbers", JSONArray(selectedItemNumbers))
                                     scope.launch {
                                         try {
                                             val saved = model.operation(path, "POST", body) as JSONObject
@@ -414,42 +464,50 @@ fun ProjectUpdateNotesScreen(
                 }
                 if (!punchList && notes.isEmpty()) item { Text("No update notes yet.") }
                 items(notes, key = { it.getString("id") }) { row ->
-                    OutlinedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp)) {
-                            if (punchList && row.has("completed")) {
-                                val completed = row.getBoolean("completed")
-                                val name = row.optString("name")
-                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                    Checkbox(checked = completed, enabled = canAdd && !saving, onCheckedChange = { checked ->
-                                        saving = true
-                                        statusError = null
-                                        scope.launch {
-                                            try {
-                                                val itemId = row.getString("id")
-                                                val body = JSONObject().put("completed", checked)
-                                                val updated = model.operation("$path/$itemId", "PATCH", body) as JSONObject
-                                                rows = rows?.map { if (it.getString("id") == itemId) updated else it }
-                                            } catch (error: CancellationException) {
-                                                throw error
-                                            } catch (error: Exception) {
-                                                statusError = error.message ?: "Could not update the item."
-                                            } finally {
-                                                saving = false
-                                            }
+                    PunchListEntryCard {
+                        if (punchList && row.has("completed")) {
+                            val completed = row.getBoolean("completed")
+                            val name = row.optString("name")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = completed, enabled = canAdd && !saving, onCheckedChange = { checked ->
+                                    saving = true
+                                    statusError = null
+                                    scope.launch {
+                                        try {
+                                            val itemId = row.getString("id")
+                                            val body = JSONObject().put("completed", checked)
+                                            val updated = model.operation("$path/$itemId", "PATCH", body) as JSONObject
+                                            rows = rows?.map { if (it.getString("id") == itemId) updated else it }
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: Exception) {
+                                            statusError = error.message ?: "Could not update the item."
+                                        } finally {
+                                            saving = false
                                         }
-                                    })
-                                    Text(name.ifBlank { row.getString("text") })
+                                    }
+                                })
+                                Text(punchItemTitle(row), fontWeight = FontWeight.SemiBold)
+                            }
+                            if (name.isNotBlank()) {
+                                PunchListDetail("Location:", row.optString("location"))
+                                PunchListDetail("Reason:", row.getString("text"))
+                            }
+                        } else {
+                            Text(row.getString("text"))
+                            val createdAt = row.getString("createdAt")
+                            val date = runCatching {
+                                val localTime = Instant.parse(createdAt).atZone(ZoneId.systemDefault())
+                                if (punchList) localTime.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
+                                else localTime.toLocalDate().toString()
+                            }
+                                .getOrDefault(createdAt.take(10))
+                            Text(if (punchList) "Update note · $date" else date, style = MaterialTheme.typography.bodySmall)
+                            row.optJSONArray("punchItemNumbers")?.let { numbers ->
+                                if (numbers.length() > 0) {
+                                    val labels = (0 until numbers.length()).joinToString(", ") { formatPunchItemNumber(numbers.getInt(it)) }
+                                    Text("Punch-list items: $labels", style = MaterialTheme.typography.bodySmall)
                                 }
-                                if (name.isNotBlank()) {
-                                    Text(row.optString("location"))
-                                    Text(row.getString("text"))
-                                }
-                            } else {
-                                Text(row.getString("text"))
-                                val createdAt = row.getString("createdAt")
-                                val date = runCatching { Instant.parse(createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toString() }
-                                    .getOrDefault(createdAt.take(10))
-                                Text(if (punchList) "Update note · $date" else date, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -458,6 +516,29 @@ fun ProjectUpdateNotesScreen(
         }
         if (workOrders != null) projectWorkOrders(workOrders, onOpenWorkOrder)
     }
+}
+
+private fun formatPunchItemNumber(number: Int) = number.toString().padStart(3, '0')
+
+private fun punchItemTitle(row: JSONObject): String {
+    val name = row.optString("name").ifBlank { row.getString("text") }
+    return if (row.has("itemNumber")) "${formatPunchItemNumber(row.getInt("itemNumber"))} - $name" else name
+}
+
+@Composable
+private fun PunchListEntryCard(content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), content = content)
+    }
+}
+
+@Composable
+private fun PunchListDetail(label: String, value: String) {
+    Text(buildAnnotatedString {
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(label) }
+        append(" ")
+        append(value)
+    })
 }
 
 private class ProjectWorkOrders {

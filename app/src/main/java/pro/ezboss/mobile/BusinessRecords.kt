@@ -261,6 +261,12 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
     Column(Modifier.fillMaxSize().verticalScroll(scrollState).imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         val editingProject = selected?.takeIf { project }
         if (editingProject != null) {
+            if (creating) {
+                OutlinedButton(onClick = {
+                    selected = null
+                    reload++
+                }, enabled = !busy) { Text("← Back to Projects") }
+            }
             Text(
                 if (editingProject.has("id")) "Edit Project" else "Create New Project",
                 style = MaterialTheme.typography.titleLarge,
@@ -299,8 +305,8 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
                                 style = MaterialTheme.typography.labelLarge)
                             HorizontalDivider(Modifier.width(88.dp), thickness = 2.dp, color = EzBossDesign.Orange)
                         }
-                        listOf("Documents" to "documents", "Work orders" to "work-orders", "Team" to "team",
-                            "Inventory & Purchasing" to "inventory-purchasing", "Shipping & Receiving" to "shipments", "Punch-list" to "punch-list", "Inspections" to "inspections"
+                        listOf("Documents" to "documents", "Documentation" to "documentation", "Work orders" to "work-orders", "Team" to "team",
+                            "Inventory & Purchasing" to "inventory-purchasing", "Shipping & Receiving" to "shipments", "Punch-list" to "punch-list", "Inspections" to "inspections", "Financials" to "financials"
                         ).forEach { (title, section) ->
                             TextButton(onClick = { onLinkedRecords(row.getString("id"), section, archived) }, enabled = !busy) {
                                 Text(title, color = EzBossDesign.Muted)
@@ -597,16 +603,18 @@ private val projectStatuses = listOf("planning", "active", "on-hold", "completed
             }}) {
                 Text(if (!project) "Save" else if (row.has("id")) "Save Changes" else "Create Project")
             }
-            TextButton(onClick = {
-                if (creating && creationStep > 0) {
-                    creationStep--
-                    error = null
-                } else {
-                    selected = null
-                    reload++
+            if (!creating || creationStep > 0) {
+                TextButton(onClick = {
+                    if (creating) {
+                        creationStep--
+                        error = null
+                    } else {
+                        selected = null
+                        reload++
+                    }
+                }, enabled = !busy) {
+                    Text(if (creating) "Back" else if (project) "Cancel" else "Discard / reload")
                 }
-            }, enabled = !busy) {
-                Text(if (creating && creationStep > 0) "Back" else if (project) "Cancel" else "Discard / reload")
             }
         }
     }
